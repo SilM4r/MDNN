@@ -8,7 +8,8 @@
     <Nullable>enable</Nullable>
 
     <PackageId>MDNN.Plotting</PackageId>
-    <Version>2.0.0</Version>
+    <Version>3.0.0</Version>
+    <PackageReleaseNotes>https://github.com/SilM4r/MDNN/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <Authors>SilM4r</Authors>
     <Description>Loss charts for MDNN training runs (ScottPlot). Call model.Train.UseLossChart() to save loss.png at the end of TrainLoop.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
