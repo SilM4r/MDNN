@@ -141,7 +141,7 @@ The gradient is averaged over the samples of a minibatch, not over the outputs o
 
 Each model owns its own configuration, so multiple independent models can coexist in the same process.
 
-You can also create custom optimizers or loss functions by inheriting the corresponding base class (for example `Optimizer` or `Loss`) and implementing its abstract members. A custom optimizer's `CreateFresh()` must return a new instance with the same hyperparameters and empty state — every neuron gets its own copy. Override `ExportState()` and `ImportState()` as well if its state should survive saving and loading; without them it is loaded with empty state. Loading builds only the built-in optimizers and losses by name — for a custom one pass an instance: `NeuralNetwork.LoadModel(path, optimizer: new MyOptimizer(…), loss: new MyLoss())`. A custom activation cannot be loaded yet. Either way it fails with an `ArgumentException` rather than silently substituting a different function.
+You can also create custom optimizers or loss functions by inheriting the corresponding base class (for example `Optimizer` or `Loss`) and implementing its abstract members. A custom optimizer's `CreateFresh()` must return a new instance with the same hyperparameters and empty state — every neuron gets its own copy. Override `ExportState()` and `ImportState()` as well if its state should survive saving and loading; without them it is loaded with empty state. Loading builds only the built-in optimizers and losses by name — for a custom one pass an instance: `NeuralNetwork.LoadModel(path, optimizer: new MyOptimizer(…), loss: new MyLoss())`. Custom activations the same way, as a list: `activations: [new MyActivation()]` — each layer gets the instance whose `Name` matches the name in the file. Either way it fails with an `ArgumentException` rather than silently substituting a different function.
 
 Note on `CrossEntropy`: it is intended to be paired with a `Softmax` output layer. It computes the fused softmax + categorical cross-entropy gradient (`output − target`), which is the numerically stable form. Using `CrossEntropy` without a `Softmax` output layer raises an exception.
 
@@ -206,8 +206,17 @@ Building the model in advance and rebuilding it:
 Each layer instance can be in one model, at one position. A layer keeps the state of one pass
 (its outputs, the inputs of its neurons, the dropout mask, the accumulated gradients), so the same
 instance at two positions — or in two models — would share it and the gradients would silently come
-out wrong. Adding it again is therefore an error; create a new layer instead. A layer removed from a
-model (`Hidden.RemoveAt`, `Hidden.Clear`, `ReplaceOutput`, …) is detached from it and can go into another one.
+out wrong. Adding it again is therefore an error; create a new layer instead — or a copy of one:
+`layer.CloneUnbuilt()` gives a new layer with the same description (kind, size, activation)
+and no weights. A layer removed from a model (`Hidden.RemoveAt`, `Hidden.Clear`, `ReplaceOutput`, …)
+is detached from it and can go into another one.
+
+```csharp
+// one architecture, several models (e.g. candidates with different seeds)
+Layer[] architecture = [new Dense(64, new ReLU()), new Dense(32, new ReLU())];
+var a = new NeuralNetwork(architecture.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 1);
+var b = new NeuralNetwork(architecture.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 2);
+```
 
 A built model only takes data of the shape it was built for. Data of a different shape — say
 the input got wider — is an error, not a silent re-initialization of the first layer; call
@@ -528,6 +537,23 @@ NeuralNetwork model = NeuralNetwork.LoadModel("model", optimizer: new Adam(0.000
 
 The best model restored at the end of `TrainLoop()` keeps the optimizer state of the epoch it
 comes from, so training can carry on from it directly.
+
+### Copying a model
+
+`Clone()` gives an independent copy of a model — the same weights, optimizer state, optimizer,
+loss and seed. Training the copy does not change the original:
+
+```csharp
+NeuralNetwork candidate = best.Clone();
+candidate.Train.TrainLoop(5, 32);   // best stays as it was
+```
+
+The copy is what `SaveAsJson` + `LoadModel` would give, without a file — and it also works for what
+a file cannot hold: custom activations, optimizers and losses (the copy uses the same activation
+instances and fresh instances of the optimizer and loss), and a model that is not built yet (its
+layers are copied as descriptions). The datasets and the other training settings of `Train` are not
+copied, and recurrent layers start a new sequence. A custom layer can be copied when it overrides
+`CloneUnbuilt()`.
 
 ## Supporting utilities
 

@@ -221,9 +221,9 @@ namespace MDNN.Layers
 
         // `optimizerPrototype` = optimizer of the model being loaded; each neuron gets its own clone
         // (with the state from the file). null = global default, see Neuron.
-        internal Dense(ExportDenseLayer layer, Optimizer? optimizerPrototype = null)
+        internal Dense(ExportDenseLayer layer, Optimizer? optimizerPrototype = null, IReadOnlyList<ActivationFunction>? activations = null)
         {
-            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function);
+            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function, activations);
 
             // Older files lack this key → null → the layer inherits the global value,
             // which is also the default for a new model. Backward compatible.
@@ -251,6 +251,19 @@ namespace MDNN.Layers
             ActivationFromLoss = layer.ActivationFromLoss;
 
             MarkBuiltFromFile(new int[] { inputCount });
+        }
+
+        // ---------------------------------------------------------------- copying
+
+        /// <inheritdoc/>
+        public override Dense CloneUnbuilt()
+        {
+            // a layer sized by the targets stays one: the copy learns its size from ITS model's targets
+            Dense copy = SizeFromTargets
+                ? new Dense(ActivationFromLoss ? null : activation_func, sizeFromTargets: true)
+                : new Dense(NeuronCount, activation_func);
+            copy.dropout = dropout;
+            return copy;
         }
 
         // ---------------------------------------------------------------- building

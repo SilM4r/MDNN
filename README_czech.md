@@ -141,7 +141,7 @@ Gradient se průměruje přes vzorky minibatche, ne přes výstupy jednoho vzork
 
 Každý model vlastní svou konfiguraci, takže v jednom procesu může existovat více nezávislých modelů.
 
-Vlastní optimizér nebo ztrátovou funkci lze vytvořit zděděním odpovídající bázové třídy (například `Optimizer` nebo `Loss`) a implementací jejích abstraktních členů. `CreateFresh()` vlastního optimizéru musí vrátit novou instanci se stejnými hyperparametry a prázdným stavem — každý neuron dostane vlastní kopii. Má-li jeho stav přežít uložení a načtení, přepište i `ExportState()` a `ImportState()`; bez nich se načte s prázdným stavem. Načítání podle jména postaví jen vestavěné optimizéry a loss — pro vlastní předejte instanci: `NeuralNetwork.LoadModel(cesta, optimizer: new MujOptimizer(…), loss: new MujLoss())`. Vlastní aktivaci zatím načíst nejde. V obou případech to skončí výjimkou `ArgumentException`, místo aby se tiše dosadila jiná funkce.
+Vlastní optimizér nebo ztrátovou funkci lze vytvořit zděděním odpovídající bázové třídy (například `Optimizer` nebo `Loss`) a implementací jejích abstraktních členů. `CreateFresh()` vlastního optimizéru musí vrátit novou instanci se stejnými hyperparametry a prázdným stavem — každý neuron dostane vlastní kopii. Má-li jeho stav přežít uložení a načtení, přepište i `ExportState()` a `ImportState()`; bez nich se načte s prázdným stavem. Načítání podle jména postaví jen vestavěné optimizéry a loss — pro vlastní předejte instanci: `NeuralNetwork.LoadModel(cesta, optimizer: new MujOptimizer(…), loss: new MujLoss())`. Vlastní aktivace stejně, jako seznam: `activations: [new MojeAktivace()]` — každá vrstva dostane instanci, jejíž `Name` odpovídá jménu v souboru. V obou případech to skončí výjimkou `ArgumentException`, místo aby se tiše dosadila jiná funkce.
 
 Poznámka k `CrossEntropy`: je určená pro použití s výstupní vrstvou `Softmax`. Počítá fúzovaný gradient softmax + kategorická cross-entropy (`výstup − cíl`), což je numericky stabilní forma. Použití `CrossEntropy` bez výstupní vrstvy `Softmax` vyhodí výjimku.
 
@@ -206,8 +206,17 @@ Stavba modelu předem a přestavba:
 Každá instance vrstvy může být v jednom modelu na jednom místě. Vrstva drží stav jednoho
 průchodu (své výstupy, vstupy neuronů, masku dropoutu, nasčítané gradienty), takže tatáž instance
 na dvou pozicích — nebo ve dvou modelech — by ho sdílela a gradienty by tiše vycházely špatně.
-Přidat ji znovu je proto chyba; vytvořte novou vrstvu. Vrstva odebraná z modelu (`Hidden.RemoveAt`,
-`Hidden.Clear`, `ReplaceOutput`, …) se od něj odpojí a jde použít jinde.
+Přidat ji znovu je proto chyba; vytvořte novou vrstvu — nebo kopii existující:
+`vrstva.CloneUnbuilt()` vrátí novou vrstvu se stejným popisem (druh, velikost, aktivace)
+a bez vah. Vrstva odebraná z modelu (`Hidden.RemoveAt`, `Hidden.Clear`, `ReplaceOutput`, …) se
+od něj odpojí a jde použít jinde.
+
+```csharp
+// jedna architektura, víc modelů (např. kandidáti s různými seedy)
+Layer[] architektura = [new Dense(64, new ReLU()), new Dense(32, new ReLU())];
+var a = new NeuralNetwork(architektura.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 1);
+var b = new NeuralNetwork(architektura.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 2);
+```
 
 Postavený model bere jen data tvaru, pro který byl postaven. Data jiného tvaru — třeba širší
 vstup — jsou chyba, ne tichá nová inicializace první vrstvy; pokud ji opravdu chcete, zavolejte
@@ -521,6 +530,22 @@ NeuralNetwork model = NeuralNetwork.LoadModel("model", optimizer: new Adam(0.000
 
 Nejlepší model, který `TrainLoop()` na konci obnoví, si nese stav optimizéru z epochy, ze které
 pochází, takže se z něj dá rovnou trénovat dál.
+
+### Kopie modelu
+
+`Clone()` vrátí nezávislou kopii modelu — stejné váhy, stav optimizéru, optimizér, loss a seed.
+Trénink kopie originál nezmění:
+
+```csharp
+NeuralNetwork kandidat = nejlepsi.Clone();
+kandidat.Train.TrainLoop(5, 32);   // nejlepsi zůstane, jak byl
+```
+
+Kopie je totéž, co by dalo `SaveAsJson` + `LoadModel`, jen bez souboru — a funguje i pro to, co
+soubor neudrží: vlastní aktivace, optimizéry a loss (kopie použije tytéž instance aktivací a nové
+instance optimizéru a loss) a model, který ještě není postavený (jeho vrstvy se zkopírují jako
+popis). Datasety a ostatní nastavení `Train` se nekopírují a rekurentní vrstvy začnou novou
+sekvenci. Vlastní vrstvu lze kopírovat, když přepíše `CloneUnbuilt()`.
 
 ## Podpůrné nástroje
 

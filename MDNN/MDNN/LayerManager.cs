@@ -83,7 +83,9 @@ namespace MDNN
             layersList = incoming;
             MarkLayerRoles();
         }
-        internal LayerManager(List<BaseExportLayer> exportLayers, NetworkContext context)
+        // `activations` = custom activation instances for names the library does not know (LoadModel).
+        internal LayerManager(List<BaseExportLayer> exportLayers, NetworkContext context,
+                              IReadOnlyList<ActivationFunction>? activations = null)
         {
             this.context = context;
             ConnectContextChanges();
@@ -96,27 +98,7 @@ namespace MDNN
 
             foreach (BaseExportLayer layer in exportLayers)
             {
-
-                if (layer.LayerType == "Dense")
-                {
-                    layersList.Add(new Dense((ExportDenseLayer)layer, optimizer));
-                }
-                else if (layer.LayerType == "RNN")
-                {
-                    layersList.Add(new RNN((ExportRnnLayer)layer, optimizer));
-                }
-                else if (layer.LayerType == "Conv")
-                {
-                    layersList.Add(new Conv((ExportCNNLayer)layer, optimizer));
-                }
-                else if (layer.LayerType == "MaxPool")
-                {
-                    layersList.Add(new MaxPool((ExportMaxPoolLayer)layer));
-                }
-                else
-                {
-                    throw new NotSupportedException($"Loading of layer type '{layer.LayerType}' is not implemented yet.");
-                }
+                layersList.Add(CreateFromExport(layer, optimizer, activations));
             }
 
             foreach (Layer l in layersList) l.Context = context;
@@ -134,6 +116,51 @@ namespace MDNN
             rebuildIncompatibleOnNextPass = false;
             acceptNewTargetSize = false;
         }
+        // A built layer from its saved form. Each neuron (Conv: the layer) gets a fresh clone of
+        // `optimizer` with the saved optimizer state.
+        private static Layer CreateFromExport(BaseExportLayer layer, MDNN.Optimizers.Optimizer optimizer,
+                                              IReadOnlyList<ActivationFunction>? activations)
+        {
+            return layer.LayerType switch
+            {
+                "Dense" => new Dense((ExportDenseLayer)layer, optimizer, activations),
+                "RNN" => new RNN((ExportRnnLayer)layer, optimizer, activations),
+                "Conv" => new Conv((ExportCNNLayer)layer, optimizer, activations),
+                "MaxPool" => new MaxPool((ExportMaxPoolLayer)layer),
+                _ => throw new NotSupportedException($"Loading of layer type '{layer.LayerType}' is not implemented yet.")
+            };
+        }
+
+        // NeuralNetwork.Clone: the same layers for the model with `target` (its optimizer already set).
+        // A built layer is copied with its weights and optimizer state, through its saved form — the same
+        // result as saving and loading, but it keeps the layer's own activation instance (a custom one too,
+        // which loading by name could not create). An unbuilt layer is copied as a description, so the
+        // copy of a model that is half built (e.g. hidden layers built, the output waiting for targets)
+        // is in the same state.
+        internal LayerManager CloneFor(NetworkContext target)
+        {
+            var copies = new List<Layer>(layersList.Count);
+
+            foreach (Layer layer in layersList)
+            {
+                if (!layer.IsBuilt)
+                {
+                    copies.Add(layer.CloneUnbuilt());
+                    continue;
+                }
+
+                IReadOnlyList<ActivationFunction>? own = layer is ParameterlessLayer ? null : new[] { layer.Activation };
+                copies.Add(CreateFromExport(NetworkSaveLoadManager.CopyOf(layer), target.Optimizer, own));
+            }
+
+            var clone = new LayerManager(target, copies);
+            clone.ConnectContextChanges();
+            clone.rebuildIncompatibleOnNextPass = rebuildIncompatibleOnNextPass;
+            clone.acceptNewTargetSize = acceptNewTargetSize;
+            target.InputShape = context.InputShape == null ? null : (int[])context.InputShape.Clone();
+            return clone;
+        }
+
         // Manager of ready-made layers (replicas) — no building, the layers inherit that from the
         // original. Only sets their context and roles.
         internal static LayerManager ForReplica(List<Layer> layers, NetworkContext context)

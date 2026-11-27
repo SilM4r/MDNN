@@ -70,6 +70,11 @@ namespace MDNN.Layers
             AllocateBuffers(InputShape!, OutputShape!);
         }
 
+        // ---------------------------------------------------------------- copying
+
+        /// <inheritdoc/>
+        public override MaxPool CloneUnbuilt() => new MaxPool(poolSize);
+
         // ---------------------------------------------------------------- building
 
         /// <summary>MaxPool works on <c>[height, width, channels]</c>; see SpatialShape.Normalize.</summary>

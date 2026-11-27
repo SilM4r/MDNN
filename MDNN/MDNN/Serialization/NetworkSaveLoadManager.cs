@@ -82,28 +82,33 @@ namespace MDNN.Serialization
 
             foreach (Layer layer in model.Layers.Layers)
             {
-                if (layer is Dense)
-                {
-                    Layers.Add(new ExportDenseLayer((Dense)layer, includeOptimizerState));
-                }
-                else if (layer is RNN)
-                {
-                    Layers.Add(new ExportRnnLayer((RNN)layer, includeOptimizerState));
-                }
-                else if (layer is Conv)
-                {
-                    Layers.Add(new ExportCNNLayer((Conv)layer, includeOptimizerState));
-                }
-                else if (layer is MaxPool)
-                {
-                    Layers.Add(new ExportMaxPoolLayer((MaxPool)layer));
-                }
-                else
-                {
-                    throw new NotSupportedException($"Saving of layer type '{layer.GetType().Name}' is not supported yet — only Dense, RNN, Conv and MaxPool can be saved.");
-                }
-                    
+                Layers.Add(ExportLayer(layer, includeOptimizerState));
             }
+        }
+
+        // The saved form of one built layer. It REFERENCES the layer's weight arrays — fine for
+        // writing a file; for an independent copy use CopyOf.
+        private static BaseExportLayer ExportLayer(Layer layer, bool includeOptimizerState)
+        {
+            return layer switch
+            {
+                Dense dense => new ExportDenseLayer(dense, includeOptimizerState),
+                RNN rnn => new ExportRnnLayer(rnn, includeOptimizerState),
+                Conv conv => new ExportCNNLayer(conv, includeOptimizerState),
+                MaxPool pool => new ExportMaxPoolLayer(pool),
+                _ => throw new NotSupportedException(
+                    $"Saving of layer type '{layer.GetType().Name}' is not supported yet — only Dense, RNN, Conv and MaxPool can be saved.")
+            };
+        }
+
+        // The saved form of a built layer that shares nothing with the layer (NeuralNetwork.Clone): it
+        // goes through the same JSON as a file, so the copy is exactly what saving and loading give —
+        // doubles round-trip exactly — and is validated the same way when the copy is built from it.
+        internal static BaseExportLayer CopyOf(Layer layer)
+        {
+            JsonSerializerOptions options = new JsonSerializerOptions { Converters = { new LayerConverter() } };
+            string json = JsonSerializer.Serialize(ExportLayer(layer, includeOptimizerState: true), options);
+            return JsonSerializer.Deserialize<BaseExportLayer>(json, options)!;
         }
 
         [JsonConstructor]

@@ -48,9 +48,9 @@ namespace MDNN.Layers
 
 
         // `optimizerPrototype` — see Dense(ExportDenseLayer, …)
-        internal RNN(ExportRnnLayer layer, Optimizer? optimizerPrototype = null)
+        internal RNN(ExportRnnLayer layer, Optimizer? optimizerPrototype = null, IReadOnlyList<ActivationFunction>? activations = null)
         {
-            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function);
+            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function, activations);
             CheckIsActivationFuncIsNotApplyToLayer();
             List<ExportNeuron> saved = BaseExportLayer.Required(layer.Neurons, Name, nameof(layer.Neurons));
             BaseExportLayer.RequireNeurons(saved, Name, inputCount: null);
@@ -137,6 +137,11 @@ namespace MDNN.Layers
                 || (neurons.Count > 0 && sW[0].Length != neurons[0].Weights.Length))
                 AllocateSensitivities();
         }
+
+        // ---------------------------------------------------------------- copying
+
+        /// <inheritdoc/>
+        public override RNN CloneUnbuilt() => new RNN(NeuronCount, activation_func);
 
         // ---------------------------------------------------------------- building
 

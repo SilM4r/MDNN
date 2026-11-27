@@ -96,14 +96,14 @@ namespace MDNN.Layers
         }
 
         // `optimizerPrototype` — see Dense(ExportDenseLayer, …)
-        internal Conv(ExportCNNLayer layer, Optimizer? optimizerPrototype = null)
+        internal Conv(ExportCNNLayer layer, Optimizer? optimizerPrototype = null, IReadOnlyList<ActivationFunction>? activations = null)
         {
             kernels = BaseExportLayer.Required(layer.Kernel, Name, nameof(layer.Kernel));
             biases = BaseExportLayer.Required(layer.Biases, Name, nameof(layer.Biases));
             int[] inputShape = BaseExportLayer.Required(layer.InputShape, Name, nameof(layer.InputShape));
             BaseExportLayer.RequireShape(inputShape, 3, Name, nameof(layer.InputShape));
             ValidateSavedKernels(kernels, biases, inputShape[2]);
-            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function);
+            activation_func = ActivationFunction.FromName(layer.Name_of_activation_function, activations);
             CheckIsActivationFuncIsNotApplyToLayer();
             padding = NormalizePadding(BaseExportLayer.Required(layer.Padding, Name, nameof(layer.Padding)));
 
@@ -191,6 +191,22 @@ namespace MDNN.Layers
             kernelRows = kernelSize;
             kernelCols = kernelSize;
             this.padding = NormalizePadding(padding);
+            mini_batch_size = 0;
+        }
+
+        // ---------------------------------------------------------------- copying
+
+        /// <inheritdoc/>
+        public override Conv CloneUnbuilt() => new Conv(this);
+
+        // The description of `source` — its kernel shape included, which a loaded file may make non-square.
+        private Conv(Conv source)
+        {
+            activation_func = source.activation_func;
+            filters = source.filters;
+            kernelRows = source.kernelRows;
+            kernelCols = source.kernelCols;
+            padding = source.padding;
             mini_batch_size = 0;
         }
 

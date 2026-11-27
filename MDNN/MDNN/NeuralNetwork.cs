@@ -1,5 +1,6 @@
 ﻿
 using MDNN.Serialization;
+using MDNN.Activations;
 using MDNN.Losses;
 using MDNN.Optimizers;
 using MDNN.Layers;
@@ -58,7 +59,8 @@ namespace MDNN
         {
             get { return context.Optimizer; }
         }
-        private NeuralNetwork(NetworkSaveLoadManager loadModel, int? seed = null, Optimizer? optimizer = null, Loss? loss = null)
+        private NeuralNetwork(NetworkSaveLoadManager loadModel, int? seed = null, Optimizer? optimizer = null, Loss? loss = null,
+                              IReadOnlyList<ActivationFunction>? activations = null)
         {
             // Weights come from the file, so the seed does not affect initialization — but it does
             // affect dataset shuffling and sample selection, which matters when continuing training.
@@ -81,7 +83,7 @@ namespace MDNN
             // Built-in ones are constructed from the file; custom or overriding ones come from the caller.
             context.Optimizer = Optimizer.ResolveForLoad(loadModel.Optimizer, optimizer, ownWins: true);
 
-            layerManager = new LayerManager(loadModel.Layers, context);
+            layerManager = new LayerManager(loadModel.Layers, context, activations);
             train = new Train(this, loadModel.Current_epoch, loadModel.Target_epoch, loadModel.Mini_batch);
             context.Loss = Loss.ResolveForLoad(loadModel.Loss_functions, loss, ownWins: true);
             Note = loadModel.Note;
@@ -274,11 +276,80 @@ namespace MDNN
         /// learning rate for fine-tuning; the saved optimizer state is loaded into the passed instance.
         /// </param>
         /// <param name="loss">Own instance for a model saved with a custom loss; must have the same name as in the file.</param>
-        public static NeuralNetwork LoadModel(string path, int? seed = null, Optimizer? optimizer = null, Loss? loss = null)
+        /// <param name="activations">
+        /// Instances of the custom activations the model uses — the file only has their names, and loading
+        /// can create only the built-in ones by name. Each layer gets the instance whose <c>Name</c> matches
+        /// (one instance can serve several layers: an activation holds no state). An instance named like a
+        /// built-in one replaces it.
+        /// </param>
+        /// <example>
+        /// <code>
+        /// var model = NeuralNetwork.LoadModel("model.json", activations: [new Swish()]);
+        /// </code>
+        /// </example>
+        /// <exception cref="ArgumentException">
+        /// The file has an activation that is neither built in nor in <paramref name="activations"/>; or the
+        /// list contains null or two activations with the same name.
+        /// </exception>
+        public static NeuralNetwork LoadModel(string path, int? seed = null, Optimizer? optimizer = null, Loss? loss = null,
+                                              IEnumerable<ActivationFunction>? activations = null)
         {
+            IReadOnlyList<ActivationFunction>? custom = ActivationFunction.RequireDistinctNames(activations, nameof(activations));
             NetworkSaveLoadManager loadModel = NetworkSaveLoadManager.Load(path);
-            return new NeuralNetwork(loadModel, seed, optimizer, loss);
+            return new NeuralNetwork(loadModel, seed, optimizer, loss, custom);
         }
+        /// <summary>
+        /// An independent copy of the model: the same layers with the same weights and optimizer state,
+        /// the same optimizer, loss and seed. Training one does not change the other.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The copy is what saving and loading would give (<see cref="SaveAsJson"/> + <see cref="LoadModel"/>),
+        /// without a file — and it works for what a file cannot hold: custom activations, optimizers and
+        /// losses, and a model that is not built yet (its layers are copied as descriptions). It copies the
+        /// layers, the optimizer (a fresh instance via <c>CreateFresh</c>, the per-parameter state is copied
+        /// with the layers), the loss, <c>Seed</c>, <c>L2</c>, <c>Dropout</c>, the epoch counters, the
+        /// mini-batch size and <see cref="Note"/>.
+        /// </para>
+        /// <para>
+        /// It does not copy the datasets and the other training settings of <see cref="Train"/>, nor the hidden
+        /// state of recurrent layers (the copy starts a new sequence). With a seed, the copy's random generator
+        /// starts from the seed again — as after loading; without one it uses the shared global generator.
+        /// </para>
+        /// </remarks>
+        /// <example>
+        /// <code>
+        /// NeuralNetwork candidate = best.Clone();
+        /// candidate.Train.TrainLoop(5, 32);   // best stays as it was
+        /// </code>
+        /// </example>
+        /// <exception cref="NotSupportedException">The model has a custom layer that cannot be copied
+        /// (see <see cref="Layer.CloneUnbuilt"/>) or saved.</exception>
+        public NeuralNetwork Clone()
+        {
+            return new NeuralNetwork(this);
+        }
+
+        private NeuralNetwork(NeuralNetwork source)
+        {
+            NetworkContext from = source.context;
+
+            // the optimizer first: the copied layers take their clones from it
+            context.Optimizer = from.Optimizer.CreateFresh();
+            context.Loss = from.Loss.CreateReplica();   // the same function, its own loss accumulator
+            if (from.Seed != null)
+            {
+                context.Seed = from.Seed;
+            }
+            context.L2 = from.L2;
+            context.Dropout = from.Dropout;
+            context.SequenceTrain = from.SequenceTrain;
+
+            layerManager = source.layerManager.CloneFor(context);
+            train = new Train(this, source.train.CurrentEpoch, source.train.TotalEpoch, source.train.MiniBatchSize);
+            Note = source.Note;
+        }
+
         // Replica for parallel training (see ReplicaPool): ready-made layers, its own context
         // and its own Train, so Fit can be called independently of the original.
         internal NeuralNetwork(NetworkContext context, List<Layer> replicaLayers)

@@ -123,6 +123,25 @@ namespace MDNN.Layers
         }
 
         /// <summary>
+        /// A new layer with the same DESCRIPTION — the same kind, size and activation — but without
+        /// weights: it is built again for the input of the model it goes into.
+        /// </summary>
+        /// <remarks>
+        /// One layer instance can be in only one model, once. To use the same architecture in several
+        /// models (e.g. candidates of an architecture search), give each model its own copies:
+        /// <c>layers.Select(layer => layer.CloneUnbuilt())</c>. The activation instance is shared — an
+        /// activation holds no state. To copy a whole model with its weights, use <see cref="NeuralNetwork.Clone"/>.
+        /// A custom layer supports this when it overrides the method.
+        /// </remarks>
+        /// <exception cref="NotSupportedException">A custom layer that does not override this method.</exception>
+        public virtual Layer CloneUnbuilt()
+        {
+            throw new NotSupportedException(
+                $"Layer {GetType().Name} cannot be copied — override CloneUnbuilt() to return a new, unbuilt " +
+                "layer with the same description.");
+        }
+
+        /// <summary>
         /// Converts an incoming shape to the form the layer works with. The default keeps it as it
         /// is; Dense flattens it, Conv and MaxPool turn it into <c>[height, width, channels]</c>.
         /// </summary>

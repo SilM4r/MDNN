@@ -33,7 +33,11 @@ namespace MDNN.Activations
         //
         // Now the full type name is shortened to the class name (so old Conv files load CORRECTLY,
         // not as linear) and an unknown name is an error, not Linear.
-        internal static ActivationFunction FromName(string? savedName)
+        //
+        // `custom` = instances the caller passed (LoadModel(…, activations: […])); they are looked up
+        // first, by their Name, so a custom activation loads and can also stand in for a built-in one.
+        // The instance itself is used, by every layer that has that name — an activation holds no state.
+        internal static ActivationFunction FromName(string? savedName, IReadOnlyList<ActivationFunction>? custom = null)
         {
             if (string.IsNullOrEmpty(savedName))
             {
@@ -45,6 +49,17 @@ namespace MDNN.Activations
             if (lastDot >= 0)
             {
                 name = name.Substring(lastDot + 1);
+            }
+
+            if (custom != null)
+            {
+                foreach (ActivationFunction activation in custom)
+                {
+                    if (activation.Name == savedName || activation.Name == name)
+                    {
+                        return activation;
+                    }
+                }
             }
 
             switch (name.ToLowerInvariant())
@@ -64,10 +79,40 @@ namespace MDNN.Activations
                     return new Softmax();
                 default:
                     throw new ArgumentException(
-                        $"Activation function '{savedName}' is not built in. A model " +
-                        "with a custom activation cannot be loaded from a file yet — loading looks it up " +
-                        "by name and only knows Linear, Sigmoid, Tanh, ReLU, LeakyReLU and Softmax.");
+                        $"Activation function '{savedName}' is not built in, so loading cannot create it by name. " +
+                        "Pass an instance: NeuralNetwork.LoadModel(path, activations: [new …()]) — its Name " +
+                        $"must be '{name}'.");
             }
+        }
+
+        // The `activations` argument of LoadModel: no nulls, and no two with the same name — which one
+        // a layer got would then depend on the order of the list.
+        internal static IReadOnlyList<ActivationFunction>? RequireDistinctNames(IEnumerable<ActivationFunction>? activations, string paramName)
+        {
+            if (activations == null)
+            {
+                return null;
+            }
+
+            List<ActivationFunction> list = activations.ToList();
+            var names = new HashSet<string>();
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] == null)
+                {
+                    throw new ArgumentException($"Activation {i + 1} in the list is null.", paramName);
+                }
+
+                if (!names.Add(list[i].Name))
+                {
+                    throw new ArgumentException(
+                        $"Two activations in the list have the name '{list[i].Name}' — the name in the file " +
+                        "could not tell which one a layer should get.", paramName);
+                }
+            }
+
+            return list;
         }
 
     }
