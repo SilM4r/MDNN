@@ -53,12 +53,16 @@ namespace MDNN.Activations
 
             if (custom != null)
             {
+                // the exact name first: with "Swish" and "MyLib.Swish" in the list, a layer saved as
+                // "MyLib.Swish" gets that one whatever the order; the short name is for old Conv files
                 foreach (ActivationFunction activation in custom)
                 {
-                    if (activation.Name == savedName || activation.Name == name)
-                    {
-                        return activation;
-                    }
+                    if (activation.Name == savedName) return activation;
+                }
+
+                foreach (ActivationFunction activation in custom)
+                {
+                    if (activation.Name == name) return activation;
                 }
             }
 

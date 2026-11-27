@@ -219,6 +219,51 @@ public class ModelLoadNamesTests
         finally { File.Delete(path); }
     }
 
+    private sealed class Named(string name) : ElementwiseActivationFunction
+    {
+        public override string Name => name;
+        public override double Apply(double x) => x;
+        public override double Derivative(double x) => 1;
+    }
+
+    [Fact]
+    public void The_exact_name_wins_over_the_short_one_whatever_the_order()
+    {
+        var model = new NeuralNetwork([new Dense(2, new Named("MyLib.Swish"))], new SGD(0.1), new MSE(), seed: 3,
+                                      outputLayer: new Dense(1, new Linear()));
+        model.GetResults(new Tensor(new[] { 0.5 }));
+        string path = Path.Combine(Path.GetTempPath(), $"mdnn-dotted-name-{Guid.NewGuid():N}.json");
+        model.SaveAsJson(path);
+        try
+        {
+            var exact = new Named("MyLib.Swish");
+
+            // previously: the first in the list whose name matched the short form ("Swish") won
+            Assert.Same(exact, NeuralNetwork.LoadModel(path, activations: [new Named("Swish"), exact]).Layers.Layers[0].Activation);
+            Assert.Same(exact, NeuralNetwork.LoadModel(path, activations: [exact, new Named("Swish")]).Layers.Layers[0].Activation);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Loading_another_architecture_into_a_model_keeps_its_custom_activation()
+    {
+        var swish = new Swish();
+        var other = new NeuralNetwork([new Dense(3, new Swish())], new SGD(0.1), new MSE(), seed: 1,
+                                      outputLayer: new Dense(1, new Linear()));
+        other.GetResults(new Tensor(new[] { 0.5 }));
+
+        var model = new NeuralNetwork([new Dense(2, swish)], new SGD(0.1), new MSE(), seed: 2,
+                                      outputLayer: new Dense(1, new Linear()));
+        model.GetResults(new Tensor(new[] { 0.5 }));
+
+        // a different architecture → new layers from the file; previously "Swish is not built in"
+        model.LoadWeightsFromString(other.SaveAsJsonString());
+
+        Assert.Equal(3, ((Dense)model.Layers.Layers[0]).NeuronCount);
+        Assert.Same(swish, model.Layers.Layers[0].Activation);
+    }
+
     [Fact]
     public void Two_activations_with_the_same_name_are_rejected()
     {

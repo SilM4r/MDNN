@@ -294,6 +294,10 @@ namespace MDNN.Layers
         // After the batch: add the replica's gradients to our own and reset the replica.
         internal virtual void TakeGradientsFrom(Layer replica) { }
 
+        // NeuralNetwork.Clone: the copy (built from the saved form, which has no gradients) gets the
+        // gradients `source` accumulated since its last update, so UpdateParams on both gives the same step.
+        internal virtual void CopyGradientsFrom(Layer source) { }
+
         // The model got a different optimizer (NetworkContext.Optimizer) — the layer takes a
         // fresh clone of it. Layers without parameters have nothing to change.
         internal virtual void ReplaceOptimizer(Optimizer prototype) { }

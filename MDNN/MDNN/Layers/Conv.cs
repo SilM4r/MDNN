@@ -402,6 +402,26 @@ namespace MDNN.Layers
             return replica;
         }
 
+        // See Layer.CopyGradientsFrom — both layers are built for the same shape.
+        internal override void CopyGradientsFrom(Layer source)
+        {
+            Conv other = (Conv)source;
+
+            for (int f = 0; f < dKernels.Length; f++)
+            {
+                for (int i = 0; i < dKernels[f].Length; i++)
+                {
+                    for (int j = 0; j < dKernels[f][i].Length; j++)
+                    {
+                        Array.Copy(other.dKernels[f][i][j], dKernels[f][i][j], dKernels[f][i][j].Length);
+                    }
+                }
+            }
+
+            Array.Copy(other.dBiases, dBiases, dBiases.Length);
+            mini_batch_size = other.mini_batch_size;
+        }
+
         // Add the replica's gradients and reset the replica. The batch counter goes with them —
         // UpdateParams divides by it (see Neuron.TakeGradientsFrom).
         internal override void TakeGradientsFrom(Layer replica)

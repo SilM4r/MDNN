@@ -240,6 +240,15 @@ namespace MDNN
             replica.mini_batch_size = 0;
         }
 
+        // NeuralNetwork.Clone between Fit and UpdateParams: the copy gets the gradients accumulated
+        // so far (and the counter UpdateParams divides by), and the source keeps its own.
+        internal void CopyGradientsFrom(Neuron source)
+        {
+            Array.Copy(source.gradientsW, gradientsW, gradientsW.Length);
+            gradientsB = source.gradientsB;
+            mini_batch_size = source.mini_batch_size;
+        }
+
         // The neuron was dropped by dropout in this sample: it was not computed in forward and
         // its gradient is zero, so there is nothing to accumulate. The batch counter MUST still be
         // incremented — gradients are divided by it, and skipping dropped samples would divide by

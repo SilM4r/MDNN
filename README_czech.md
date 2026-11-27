@@ -538,7 +538,7 @@ Trénink kopie originál nezmění:
 
 ```csharp
 NeuralNetwork kandidat = nejlepsi.Clone();
-kandidat.Train.TrainLoop(5, 32);   // nejlepsi zůstane, jak byl
+kandidat.Train.TrainLoop(vstupy, cile, 5, 32);   // nejlepsi zůstane, jak byl
 ```
 
 Kopie je totéž, co by dalo `SaveAsJson` + `LoadModel`, jen bez souboru — a funguje i pro to, co
@@ -546,6 +546,11 @@ soubor neudrží: vlastní aktivace, optimizéry a loss (kopie použije tytéž 
 instance optimizéru a loss) a model, který ještě není postavený (jeho vrstvy se zkopírují jako
 popis). Datasety a ostatní nastavení `Train` se nekopírují a rekurentní vrstvy začnou novou
 sekvenci. Vlastní vrstvu lze kopírovat, když přepíše `CloneUnbuilt()`.
+
+Se seedem začne generátor kopie znovu od seedu, stejně jako po načtení. Model se seedem, který je
+postavený jen *zčásti* — třeba `SetInputShape` postavilo skryté vrstvy a výstupní čeká na cíle —
+proto zkopírovat nejde: kopie by zbylé vrstvy losovala z týchž čísel jako ty první. Zkopírujte ho
+před stavbou, nebo až je postavený celý.
 
 ## Podpůrné nástroje
 

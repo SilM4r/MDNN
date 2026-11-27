@@ -134,9 +134,9 @@ namespace MDNN
         // NeuralNetwork.Clone: the same layers for the model with `target` (its optimizer already set).
         // A built layer is copied with its weights and optimizer state, through its saved form — the same
         // result as saving and loading, but it keeps the layer's own activation instance (a custom one too,
-        // which loading by name could not create). An unbuilt layer is copied as a description, so the
-        // copy of a model that is half built (e.g. hidden layers built, the output waiting for targets)
-        // is in the same state.
+        // which loading by name could not create), and its gradients accumulated since the last update.
+        // An unbuilt layer is copied as a description (a half-built seeded model is refused before this,
+        // see NeuralNetwork.Clone).
         internal LayerManager CloneFor(NetworkContext target)
         {
             var copies = new List<Layer>(layersList.Count);
@@ -150,7 +150,12 @@ namespace MDNN
                 }
 
                 IReadOnlyList<ActivationFunction>? own = layer is ParameterlessLayer ? null : new[] { layer.Activation };
-                copies.Add(CreateFromExport(NetworkSaveLoadManager.CopyOf(layer), target.Optimizer, own));
+                Layer copy = CreateFromExport(NetworkSaveLoadManager.CopyOf(layer), target.Optimizer, own);
+
+                // the saved form has no gradients — without this, Clone between Fit and UpdateParams
+                // would lose the step the original is about to take
+                copy.CopyGradientsFrom(layer);
+                copies.Add(copy);
             }
 
             var clone = new LayerManager(target, copies);

@@ -545,7 +545,7 @@ loss and seed. Training the copy does not change the original:
 
 ```csharp
 NeuralNetwork candidate = best.Clone();
-candidate.Train.TrainLoop(5, 32);   // best stays as it was
+candidate.Train.TrainLoop(inputs, targets, 5, 32);   // best stays as it was
 ```
 
 The copy is what `SaveAsJson` + `LoadModel` would give, without a file — and it also works for what
@@ -554,6 +554,11 @@ instances and fresh instances of the optimizer and loss), and a model that is no
 layers are copied as descriptions). The datasets and the other training settings of `Train` are not
 copied, and recurrent layers start a new sequence. A custom layer can be copied when it overrides
 `CloneUnbuilt()`.
+
+With a seed, the copy's random generator starts from the seed again, as after loading. A model with a
+seed that is only *partly* built — say `SetInputShape` built the hidden layers and the output layer
+waits for the targets — therefore cannot be copied: the copy would draw its remaining layers from the
+same numbers as its first ones. Copy it before it is built, or once it is built completely.
 
 ## Supporting utilities
 

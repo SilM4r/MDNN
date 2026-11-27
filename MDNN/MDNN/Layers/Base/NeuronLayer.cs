@@ -39,5 +39,14 @@
                 Neurons[i].TakeGradientsFrom(replicaNeurons[i]);
             }
         }
+
+        internal override void CopyGradientsFrom(Layer source)
+        {
+            List<Neuron> sourceNeurons = ((NeuronLayer)source).Neurons;
+            for (int i = 0; i < Neurons.Count; i++)
+            {
+                Neurons[i].CopyGradientsFrom(sourceNeurons[i]);
+            }
+        }
     }
 }

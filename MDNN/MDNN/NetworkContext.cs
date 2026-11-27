@@ -75,6 +75,9 @@ namespace MDNN
         private int? _seed;
         private bool _randomAlreadyUsed;
 
+        // Has the generator been handed out (weights drawn)? NeuralNetwork.Clone needs to know.
+        internal bool RandomAlreadyUsed => _randomAlreadyUsed;
+
         // Readable back so that a caller (e.g. an AutoML runner training many candidates) can record
         // how to reproduce a run without tracking the seed separately.
         /// <summary>

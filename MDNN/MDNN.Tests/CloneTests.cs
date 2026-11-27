@@ -196,10 +196,23 @@ public class CloneTests : GradientCheckTestBase
     }
 
     [Fact]
-    public void A_half_built_model_clones_in_the_same_state()
+    public void A_partly_built_model_with_a_seed_is_not_copied()
     {
         // hidden layers built for the input, the output waits for the targets
         var model = new NeuralNetwork([new Dense(4, new Tanh())], new Adam(0.01), new CrossEntropy(), seed: 5);
+        model.Layers.SetInputShape(new[] { 3 });
+
+        // previously: copied, and the copy's generator started from the seed again — its output layer
+        // got the very numbers its hidden layer had been drawn from (the same weights, only scaled)
+        var ex = Assert.Throws<InvalidOperationException>(() => model.Clone());
+        Assert.Contains("partly built", ex.Message);
+    }
+
+    [Fact]
+    public void A_partly_built_model_without_a_seed_clones_in_the_same_state()
+    {
+        // the shared global generator goes on where it is, so nothing is drawn twice
+        var model = new NeuralNetwork([new Dense(4, new Tanh())], new Adam(0.01), new CrossEntropy());
         model.Layers.SetInputShape(new[] { 3 });
 
         NeuralNetwork clone = model.Clone();
@@ -209,6 +222,61 @@ public class CloneTests : GradientCheckTestBase
                      ((Dense)clone.Layers.Layers[0]).Neurons.Select(n => n.Weights));
         Assert.False(clone.Layers.Output.IsBuilt);
         Assert.Equal(new[] { 3 }, clone.Context.InputShape);
+    }
+
+    [Fact]
+    public void A_loaded_model_with_a_new_layer_clones_and_builds_like_the_original()
+    {
+        // loaded = built from the file, its seeded generator not used yet: the copy starts it from the
+        // same point as the original, so the new layer comes out the same in both
+        string path = Path.Combine(Path.GetTempPath(), $"mdnn-clone-loaded-{Guid.NewGuid():N}.json");
+        TrainedMlp().SaveAsJson(path);
+        try
+        {
+            NeuralNetwork model = NeuralNetwork.LoadModel(path);
+            model.Layers.Hidden.Add(new Dense(3, new ReLU()));
+
+            NeuralNetwork clone = model.Clone();
+            Predict(model, new[] { 0.1, 0.2, 0.3 });
+            Predict(clone, new[] { 0.1, 0.2, 0.3 });
+
+            Assert.Equal(LayersOf(model), LayersOf(clone));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void A_diverged_model_still_clones()
+    {
+        var model = new NeuralNetwork(new Dense(1, new Linear()), new SGD(1e300), new MSE(), seed: 1);
+        for (int i = 0; i < 5; i++) Step(model, new[] { 1e200 }, new[] { 1.0 });
+        double weight = ((Dense)model.Layers.Output).Neurons[0].Weights[0];
+        Assert.False(double.IsFinite(weight));
+
+        // previously: ArgumentException from the JSON serializer ("…cannot be written as valid JSON")
+        NeuralNetwork clone = model.Clone();
+
+        Assert.Equal(weight, ((Dense)clone.Layers.Output).Neurons[0].Weights[0]);
+    }
+
+    [Fact]
+    public void A_clone_between_Fit_and_UpdateParams_takes_the_same_step()
+    {
+        var cnn = new NeuralNetwork([new Conv(2, 2, new ReLU()), new Dense(3, new Tanh())],
+                                    new Adam(0.05), new MSE(), seed: 3, outputLayer: new Dense(1, new Linear()));
+        var image = new double[3, 3, 1];
+        image[0, 1, 0] = 1; image[2, 2, 0] = 0.5;
+        // one full step first, so the Adam state is not empty either
+        cnn.Train.Fit(new Tensor(image), new Tensor(new[] { 0.3 }));
+        cnn.Train.UpdateParams();
+        cnn.Train.Fit(new Tensor(image), new Tensor(new[] { 0.7 }));
+
+        NeuralNetwork clone = cnn.Clone();
+        cnn.Train.UpdateParams();
+        clone.Train.UpdateParams();
+
+        // previously: the copy had no gradients, its UpdateParams did nothing
+        Assert.Equal(LayersOf(cnn), LayersOf(clone));
     }
 
     [Fact]

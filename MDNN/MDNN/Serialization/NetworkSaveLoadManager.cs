@@ -104,9 +104,15 @@ namespace MDNN.Serialization
         // The saved form of a built layer that shares nothing with the layer (NeuralNetwork.Clone): it
         // goes through the same JSON as a file, so the copy is exactly what saving and loading give —
         // doubles round-trip exactly — and is validated the same way when the copy is built from it.
+        // Unlike a file it takes NaN and ±Infinity: a diverged model (a candidate of a search that
+        // blew up) can still be copied, e.g. to be inspected.
         internal static BaseExportLayer CopyOf(Layer layer)
         {
-            JsonSerializerOptions options = new JsonSerializerOptions { Converters = { new LayerConverter() } };
+            JsonSerializerOptions options = new JsonSerializerOptions
+            {
+                Converters = { new LayerConverter() },
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            };
             string json = JsonSerializer.Serialize(ExportLayer(layer, includeOptimizerState: true), options);
             return JsonSerializer.Deserialize<BaseExportLayer>(json, options)!;
         }

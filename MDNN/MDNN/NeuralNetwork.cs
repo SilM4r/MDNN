@@ -306,10 +306,11 @@ namespace MDNN
         /// <para>
         /// The copy is what saving and loading would give (<see cref="SaveAsJson"/> + <see cref="LoadModel"/>),
         /// without a file — and it works for what a file cannot hold: custom activations, optimizers and
-        /// losses, and a model that is not built yet (its layers are copied as descriptions). It copies the
-        /// layers, the optimizer (a fresh instance via <c>CreateFresh</c>, the per-parameter state is copied
-        /// with the layers), the loss, <c>Seed</c>, <c>L2</c>, <c>Dropout</c>, the epoch counters, the
-        /// mini-batch size and <see cref="Note"/>.
+        /// losses, a model that is not built yet (its layers are copied as descriptions), weights that are
+        /// NaN or infinite, and gradients accumulated by <c>Fit</c> and not yet applied by <c>UpdateParams</c>.
+        /// It copies the layers, the optimizer (a fresh instance via <c>CreateFresh</c>, the per-parameter
+        /// state is copied with the layers), the loss, <c>Seed</c>, <c>L2</c>, <c>Dropout</c>, the epoch
+        /// counters, the mini-batch size and <see cref="Note"/>.
         /// </para>
         /// <para>
         /// It does not copy the datasets and the other training settings of <see cref="Train"/>, nor the hidden
@@ -320,14 +321,39 @@ namespace MDNN
         /// <example>
         /// <code>
         /// NeuralNetwork candidate = best.Clone();
-        /// candidate.Train.TrainLoop(5, 32);   // best stays as it was
+        /// candidate.Train.TrainLoop(inputs, targets, 5, 32);   // best stays as it was
         /// </code>
         /// </example>
         /// <exception cref="NotSupportedException">The model has a custom layer that cannot be copied
         /// (see <see cref="Layer.CloneUnbuilt"/>) or saved.</exception>
+        /// <exception cref="InvalidOperationException">The model has a seed and is only partly built — see
+        /// the message: the copy could not build its remaining layers without repeating random numbers.</exception>
         public NeuralNetwork Clone()
         {
+            RequireClonableGenerator();
             return new NeuralNetwork(this);
+        }
+
+        // A seeded model that is partly built cannot be copied: its built layers drew from the seeded
+        // generator, and System.Random cannot be copied at its position — the copy's generator starts
+        // from the seed again. The copy would then build its remaining layers from the very numbers its
+        // first layers were drawn from (measured: the output weights came out as the first hidden
+        // weights, only scaled), i.e. layers with correlated initial weights. A fully built model has
+        // nothing left to draw weights for, and a model that is not built at all draws them all anew.
+        private void RequireClonableGenerator()
+        {
+            IReadOnlyList<Layer> layers = layerManager.Layers;
+            bool partlyBuilt = layers.Any(layer => layer.IsBuilt) && layers.Any(layer => !layer.IsBuilt);
+
+            if (partlyBuilt && context.Seed != null && context.RandomAlreadyUsed)
+            {
+                throw new InvalidOperationException(
+                    "The model has a seed and is only partly built, so it cannot be copied: its random generator " +
+                    "cannot be copied at its current position, and the copy would build its remaining layers from " +
+                    "the same random numbers its first layers were drawn from. Copy the model when it is fully " +
+                    "built (after training, or after model.Layers.SetInputShape when the output layer does not " +
+                    "take its size from the targets), or before it is built at all.");
+            }
         }
 
         private NeuralNetwork(NeuralNetwork source)
@@ -391,6 +417,30 @@ namespace MDNN
             ApplyLoaded(NetworkSaveLoadManager.LoadFromString(json));
         }
 
+        // The activation instances of the model's layers, one per name (the first wins). An output layer
+        // still waiting for the loss to choose its activation has none yet; a layer without parameters has
+        // only a placeholder.
+        private static List<ActivationFunction> ActivationsOf(IEnumerable<Layer> layers)
+        {
+            var activations = new List<ActivationFunction>();
+
+            foreach (Layer layer in layers)
+            {
+                if (layer is ParameterlessLayer || layer is Dense { ActivationFromLoss: true, NeuronCount: 0 })
+                {
+                    continue;
+                }
+
+                ActivationFunction activation = layer.Activation;
+                if (!activations.Any(known => known.Name == activation.Name))
+                {
+                    activations.Add(activation);
+                }
+            }
+
+            return activations;
+        }
+
         private void ApplyLoaded(NetworkSaveLoadManager loaded)
         {
             // A custom optimizer/loss that cannot be constructed by name is taken from the model's
@@ -426,7 +476,9 @@ namespace MDNN
                     try
                     {
                         LayerManager replaced = layerManager;
-                        layerManager = new LayerManager(loaded.Layers, context);
+                        // the model's own activation instances, so a custom one the file also uses loads
+                        // (the file only has its name)
+                        layerManager = new LayerManager(loaded.Layers, context, ActivationsOf(replaced.Layers));
 
                         // the old layers no longer belong to this model — they can go into another one
                         foreach (Layer old in replaced.Layers) old.Context = null;
