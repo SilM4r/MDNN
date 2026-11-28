@@ -218,7 +218,8 @@ namespace MDNN
         /// nothing — and with the default batch size of 1 nothing gets faster.
         ///
         /// Reproducibility: the same seed and the same Workers give a bit-for-bit identical result
-        /// on any machine. Compared with Workers = 1 the result differs by rounding (double addition
+        /// on the same platform, whichever thread finishes first (on another OS the platform's
+        /// Math.Exp/Math.Tanh may differ in the last bit). Compared with Workers = 1 the result differs by rounding (double addition
         /// is not associative), and with dropout and other masks too — each replica has its own
         /// random generator derived from the model's seed.
         ///

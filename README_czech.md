@@ -299,6 +299,11 @@ regularizaci, se kterou byl trénovaný.
 Předejte konstruktoru seed a dva běhy téhož programu dají bit po bitu stejný výsledek —
 inicializace vah, pořadí vzorků, míchání datasetu i masky dropoutu čerpají z jednoho generátoru.
 
+Platí to na stejné platformě (operační systém, architektura procesoru, verze .NET). Inicializace
+vah je všude stejná, ale trénink se na jiné platformě může lišit v posledních bitech: `Math.Exp`
+a `Math.Tanh` (Softmax, Sigmoid, Tanh) počítá její matematická knihovna — Linux x64 se liší od
+macOS a Windows.
+
 ```csharp
 NeuralNetwork model = new NeuralNetwork(new Dense(3, new Softmax()), new Adam(0.01), new CrossEntropy(), seed: 42);
 
@@ -403,7 +408,7 @@ Co je dobré vědět:
   32 a 2,6× při dávce 128; malá CNN 3,1× při dávce 32. Větší dávky škálují lépe — gradienty
   replik se sčítají jednou za dávku a u malých dávek je ten součet znatelný díl práce.
 - **Reprodukovatelnost:** stejný seed a stejné `Workers` dají bit po bitu stejný výsledek na
-  jakémkoli stroji. Proti `Workers = 1` se výsledek liší o zaokrouhlení, s dropoutem i
+  stejné platformě, ať vlákna doběhnou v jakémkoli pořadí (viz [Reprodukovatelnost](#reprodukovatelnost)). Proti `Workers = 1` se výsledek liší o zaokrouhlení, s dropoutem i
   vylosovanými maskami — každá replika má vlastní generátor odvozený ze seedu modelu.
 - Vlastní vrstvu zatím paralelně trénovat nejde a `RNN` jen v sekvenčním režimu
   (`isSequence: true`; mimo něj teče skrytý stav z jednoho vzorku do dalšího). Oba případy

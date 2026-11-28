@@ -20,7 +20,7 @@ namespace MDNN
     // Determinism: double addition is not associative, so the result depends on how the batch is
     // split. But both the split and the summation order depend only on the number of replicas, not
     // on which thread finishes first — the same seed and the same Workers give a bit-identical
-    // result on any machine.
+    // result on the same platform (on another OS Math.Exp/Math.Tanh may differ in the last bit).
     internal sealed class ReplicaPool
     {
         private readonly NeuralNetwork _original;

@@ -301,6 +301,11 @@ Pass a seed to the constructor and two runs of the same program produce bit-iden
 results — weight initialization, sample order, dataset shuffling, and dropout masks all draw
 from that one generator.
 
+This holds on the same platform (operating system, processor architecture, .NET version). The
+weight initialization is the same everywhere, but training may differ in the last bits on another
+platform: `Math.Exp` and `Math.Tanh` (Softmax, Sigmoid, Tanh) come from its math library — Linux
+x64 differs from macOS and Windows.
+
 ```csharp
 NeuralNetwork model = new NeuralNetwork(new Dense(3, new Softmax()), new Adam(0.01), new CrossEntropy(), seed: 42);
 
@@ -407,8 +412,8 @@ Things to know:
   with 4 workers at batch 32 and 2.6× at batch 128; a small CNN 3.1× at batch 32. Larger
   batches scale better — the gradients of the replicas are summed once per batch, and with
   small batches that sum is a noticeable share of the work.
-- **Reproducibility:** the same seed and the same `Workers` give a bit-identical result on any
-  machine. Compared with `Workers = 1` the result differs by rounding, and with dropout also
+- **Reproducibility:** the same seed and the same `Workers` give a bit-identical result on the
+  same platform, however the threads are scheduled (see [Reproducibility](#reproducibility)). Compared with `Workers = 1` the result differs by rounding, and with dropout also
   by the masks drawn — each replica has its own random generator derived from the model's seed.
 - A custom layer cannot be trained in parallel yet, and an `RNN` only in sequence mode
   (`isSequence: true`; outside it the hidden state flows from one sample to the next). Both

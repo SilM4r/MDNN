@@ -104,7 +104,7 @@ namespace MDNN
         /// <param name="seed">
         /// Seed for reproducibility. Affects weight initialization, dataset shuffling and sample selection —
         /// everything random the model does. Two models with the same seed, architecture and data give
-        /// bit-identical results. Without a seed the shared global generator is used.
+        /// bit-identical results on the same platform. Without a seed the shared global generator is used.
         /// </param>
         public NeuralNetwork(Optimizer? optimizer = null, Loss? loss = null, int? seed = null)
             : this(Array.Empty<Layer>(), optimizer, loss, seed)
