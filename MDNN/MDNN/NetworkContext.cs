@@ -37,10 +37,9 @@ namespace MDNN
         private Optimizer _optimizer = new SGD(0.0001);
 
         // Each neuron (and each Conv layer) holds its own clone — the state is per parameter.
-        // Changing it after the model is built propagates to all layers: they get a new
-        // optimizer with empty state. Previously the change did not propagate at all — layers
-        // kept training with the old one while the new one was saved to the file, so after
-        // loading the model trained with a different optimizer. Assigning the same instance is a no-op.
+        // Changing it after the model is built propagates to all layers (a new optimizer with
+        // empty state), so the layers train with the same optimizer that gets saved to the file.
+        // Assigning the same instance is a no-op.
         /// <summary>
         /// The model's optimizer. Setting a different instance after the model is built
         /// replaces the optimizer in all layers (with empty state).
@@ -62,14 +61,10 @@ namespace MDNN
         // not an event: it is overwritten when layers are reloaded, so a stale manager does not linger.
         internal Action<Optimizer>? OptimizerChanged { get; set; }
 
-        // Random source for the WHOLE model: weight/kernel initialization, dataset shuffling and
-        // sample selection in a minibatch. Previously these were three independent sources
-        // (GeneralNeuralNetworkSettings.Random, Train._rnd, Random.Shared in ShuffleTensor), none of
-        // them settable, so the same experiment could not be run twice.
-        //
-        // Without a seed it falls back to the shared global generator.
-        //
-        // NOTE: `Random` is not thread-safe. It is drawn from only on sequential paths; parallel
+        // The single random source for the WHOLE model (weight/kernel initialization, dataset
+        // shuffling, sample order), so a seed makes an experiment repeatable. Without a seed it
+        // falls back to the shared global generator.
+        // `Random` is not thread-safe: it is drawn from only on sequential paths; parallel
         // training gives each replica its own generator (see CreateReplica).
         private Random? _random;
         private int? _seed;
@@ -114,10 +109,9 @@ namespace MDNN
             }
         }
 
-        // Without this guard there was a silent trap: LayerManager.Add() draws the output layer's
-        // weights IMMEDIATELY, so a seed set after Add() did not reach it. The model came out only
-        // PARTLY reproducible (hidden layers yes, output no) with no warning — worse than an
-        // obvious error, because reproducibility appeared to work.
+        // A seed set after the first draw would reach only the layers drawn later: the model would be
+        // PARTLY reproducible with no warning — worse than an obvious error, because reproducibility
+        // would appear to work.
         private void ThrowIfRandomAlreadyUsed(string propertyName)
         {
             if (_randomAlreadyUsed)
@@ -143,8 +137,7 @@ namespace MDNN
         /// of data, or via <c>model.Layers.SetInputShape(...)</c>).
         /// </summary>
         /// <remarks>
-        /// Previously it could be set from outside, which changed nothing in the already built layers —
-        /// the model then reported one shape and worked with another. Use
+        /// Read-only, because setting it would not change the already built layers. Use
         /// <c>model.Layers.SetInputShape(...)</c> to build the model in advance, and
         /// <c>model.Layers.Rebuild()</c> / <c>RebuildIncompatible()</c> to change the shape of a built one.
         /// </remarks>
@@ -165,7 +158,7 @@ namespace MDNN
         /// 1. It applies ONLY to weights and kernels, NOT to biases. A bias only shifts the threshold;
         ///    shrinking it does not simplify the model, it just takes away its ability to shift.
         /// 2. The training loss reported by the library does NOT include the λ/2·Σw² term — same as
-        ///    `weight_decay` in PyTorch. The reported loss is the pure prediction error.
+        ///    <c>weight_decay</c> in PyTorch. The reported loss is the pure prediction error.
         ///
         /// This is classic L2 (added to the gradient, so with Adam it also passes through the adaptive
         /// scaling). Decoupled weight decay as in AdamW is a different thing and is not implemented.

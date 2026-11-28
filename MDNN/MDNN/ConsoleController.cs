@@ -139,8 +139,6 @@ namespace MDNN
             Console.WriteLine();
         }
 
-        // Conv = numFilters × (kH × kW × inChannels) + biases; previously the × numFilters
-        // (Kernels.Length) factor was missing, so conv layers were heavily undercounted.
         /// <summary>
         /// Returns the number of trainable parameters of the model. MaxPool and similar layers
         /// contribute 0.
@@ -160,6 +158,7 @@ namespace MDNN
                         total += rnn.Neurons.Sum(n => n.Weights.Length + 1);
                         break;
                     case Conv conv when conv.IsBuilt:
+                        // numFilters (Kernels.Length) × (kH × kW × inChannels) + biases
                         total += conv.Kernels.Length
                                  * (conv.Kernels[0].Count() * conv.Kernels[0][0].Count() * conv.Kernels[0][0][0].Count())
                                  + conv.Biases.Length;
@@ -184,9 +183,9 @@ namespace MDNN
             TimeSpan subTime;
             TimeSpan estimatedCompletionTime;
 
-            // The state lives on the Train instance (previously statics), so a second training run
-            // in the process no longer uses the first run's times. pastEpochs == 0 is handled
-            // explicitly: dividing by zero produced a TimeSpan of Infinity ticks → OverflowException.
+            // The state lives on the Train instance and is reset per run, so a second training run
+            // does not use the first run's times. pastEpochs == 0 is handled explicitly: dividing a
+            // TimeSpan by zero gives Infinity ticks → OverflowException.
             uint pastEpochs = model.Train.CurrentEpoch >= model.Train.LastReportEpoch
                 ? model.Train.CurrentEpoch - model.Train.LastReportEpoch
                 : 0;
@@ -208,7 +207,7 @@ namespace MDNN
                 estimatedCompletionTime = (subTime * remainingEpochs) / pastEpochs;
             }
             // Same guard as in Percent(): TotalEpoch == 0 is legitimate (manual training via
-            // Fit/UpdateParams has no epochs), and dividing by zero printed "NaN %".
+            // Fit/UpdateParams has no epochs), and dividing by zero would print "NaN %".
             string progress = model.Train.TotalEpoch > 0
                 ? $"{(double)model.Train.CurrentEpoch / model.Train.TotalEpoch * 100:0.00} %"
                 : "—";
@@ -254,11 +253,8 @@ namespace MDNN
         }
 
         // Accuracy in percent. An empty set is a legitimate state (the user turned off the final
-        // test, or the set came out empty) — without this guard 0/0 gave NaN and the output
-        // read "Accuracy: NaN%".
-        //
-        // Computed in `double`. Previously a triple cast to `float` (just for printing) lost
-        // digits and produced values like "60.000004 %".
+        // test, or the set came out empty), so 0/0 prints "n/a" instead of "NaN %".
+        // Computed in `double`: `float` would print values like "60.000004 %".
         private static string Percent(int part, int whole)
             => whole > 0
                 ? $"{(double)part / whole * 100:0.00} %"
@@ -323,8 +319,8 @@ namespace MDNN
         }
 
 
-        // Previously `fatalError: true` called `Environment.Exit(0)` — the library killed the host
-        // process, with exit code 0 ("success") at that. Control flow now belongs to the caller.
+        // A library must never end the host process (e.g. with Environment.Exit); control flow
+        // belongs to the caller.
         /// <summary>
         /// ONLY prints an error; it does not throw or exit. The caller that reports the error is
         /// responsible for throwing (see <see cref="TrainingDivergedException"/>).

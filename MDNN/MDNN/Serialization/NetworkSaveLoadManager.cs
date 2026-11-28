@@ -17,11 +17,9 @@ namespace MDNN.Serialization
         // A missing name is rejected later by Loss.ResolveForLoad (empty string = "missing").
         public string Loss_functions { get; set; } = "";
 
-        // Provenance: how and when the model was created.
-        // Previously the seed was NOT saved, so a saved model gave no way to reproduce it.
-        // Note: the seed alone does NOT allow seamlessly resuming training — that also needs the
-        // optimizer state (saved with neurons and Conv layers, see ExportNeuron) and the generator
-        // position (not saved). It is provenance information.
+        // Provenance: how the model was created. The seed alone does NOT allow seamlessly resuming
+        // training — that also needs the optimizer state (saved with neurons and Conv layers, see
+        // ExportNeuron) and the generator position (not saved).
         public int? Seed { get; set; }
 
         // UTC + ISO-8601 ("O") via JsonSerializer, so it does not depend on the machine's locale.
@@ -58,8 +56,8 @@ namespace MDNN.Serialization
             Optimizer = new ExportOptimizer(model.Optimizer);
             Layers = new List<BaseExportLayer>();
 
-            // A layer that is not built yet has no weights. Previously it was saved with placeholder
-            // neurons with zero weights; now the file would have an empty layer that cannot be loaded.
+            // A layer that is not built yet has no weights, and an empty layer in the file could not be
+            // loaded — so the whole save is refused up front.
             for (int i = 0; i < model.Layers.Layers.Count; i++)
             {
                 Layer layer = model.Layers.Layers[i];
@@ -101,11 +99,10 @@ namespace MDNN.Serialization
             };
         }
 
-        // The saved form of a built layer that shares nothing with the layer (NeuralNetwork.Clone): it
-        // goes through the same JSON as a file, so the copy is exactly what saving and loading give —
-        // doubles round-trip exactly — and is validated the same way when the copy is built from it.
-        // Unlike a file it takes NaN and ±Infinity: a diverged model (a candidate of a search that
-        // blew up) can still be copied, e.g. to be inspected.
+        // The saved form of a built layer that shares nothing with the layer (NeuralNetwork.Clone). It
+        // goes through the same JSON as a file, so the copy is exactly what saving and loading give
+        // (doubles round-trip exactly) and is validated the same way. Unlike a file it takes NaN and
+        // ±Infinity, so a diverged model can still be copied, e.g. to be inspected.
         internal static BaseExportLayer CopyOf(Layer layer)
         {
             JsonSerializerOptions options = new JsonSerializerOptions
@@ -128,15 +125,13 @@ namespace MDNN.Serialization
         private static JsonSerializerOptions SerializerOptions() => new JsonSerializerOptions
         {
             WriteIndented = true,
-            Converters = { new LayerConverter() }  // converter for layers
+            Converters = { new LayerConverter() }
         };
 
-        // Envelope: { FormatVersion, Checksum, Model: { ...the model itself... } }
-        //
-        // Why an envelope and not just another field in the model: the hash is computed over the
-        // RAW text of the `Model` subsection, so verification needs no re-serialization. Comparing via
-        // "re-serialize and hash again" would rely on double formatting and property order staying
-        // identical across .NET versions — nothing to depend on.
+        // Envelope: { FormatVersion, Checksum, Model: { ...the model itself... } }. The checksum covers
+        // the `Model` subsection as it is in the file (see Canonical), never a re-serialization of the
+        // loaded object — that would rely on double formatting and property order staying identical
+        // across .NET versions.
         private sealed class ModelEnvelope
         {
             public int FormatVersion { get; set; }
@@ -144,14 +139,10 @@ namespace MDNN.Serialization
             public JsonElement Model { get; set; }
         }
 
-        // Canonical form: JSON without indentation. This is ALWAYS what gets hashed, never the file
-        // text as is — otherwise the checksum would depend on indentation. Inside the envelope the
-        // model is indented one level deeper than when serialized alone, so two writes of the same
-        // model would differ. (Useful side effect: reformatting the file does not count as damage,
-        // because the canonical form stays the same.)
-        //
-        // Both sides — saving and verification — go through JsonElement to the compact form, so it
-        // is the very same code and cannot diverge.
+        // Canonical form: the element's JSON without indentation. This, never the file text as is, gets
+        // hashed: inside the envelope the model is indented one level deeper than when serialized alone,
+        // and reformatting the file does not count as damage. Saving and verification both go through
+        // this method, so they cannot diverge.
         private static string Canonical(JsonElement element)
         {
             using var buffer = new MemoryStream();
@@ -188,8 +179,8 @@ namespace MDNN.Serialization
             return System.Text.Json.JsonSerializer.Serialize(envelope, options);
         }
 
-        // The .json extension is added only when not already present. Previously it was always
-        // added, so Save("model.json") produced "model.json.json".
+        // The .json extension is added only when not already present, so Save("model.json") does not
+        // produce "model.json.json".
         private const string JsonExtension = ".json";
 
         public static string EnsureJsonExtension(string path)
@@ -208,7 +199,7 @@ namespace MDNN.Serialization
         {
             JsonSerializerOptions options = new JsonSerializerOptions
             {
-                Converters = { new LayerConverter() }  // converter for layers
+                Converters = { new LayerConverter() }
             };
 
             string modelJson = UnwrapAndVerify(json);
@@ -270,8 +261,8 @@ namespace MDNN.Serialization
                 throw new ModelFileCorruptedException("The model envelope has no 'Model' section.");
             }
 
-            // GetRawText() returns exactly the characters in the file → the hash is computed over
-            // the original data, not over a re-serialization
+            // the subsection exactly as in the file is what gets deserialized; the checksum below
+            // covers its canonical form
             string modelJson = modelElement.GetRawText();
 
             string? expected = root.TryGetProperty("Checksum", out JsonElement checksumElement)

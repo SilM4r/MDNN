@@ -3,24 +3,15 @@ using MDNN.Layers;
 
 namespace MDNN
 {
-    // Data-parallel training of one batch across model replicas (Train.Workers > 1).
-    //
-    // One batch:
-    //   1. the original copies into the replicas the parameters not shared by reference (neuron biases)
-    //   2. the batch is split into contiguous chunks and each replica computes its own on its own thread
-    //      (forward + backward, gradients accumulate in the replica)
-    //   3. gradients and loss are added to the original IN A FIXED replica ORDER
-    //   4. UpdateParams on the original (done by the caller, single-threaded)
-    //
-    // Why replicas and not locks or per-thread state: layers keep activations in fields
-    // (`output`, `raw_output`, `Neuron.inputs`, …), so only one sample may pass through a layer
-    // at a time. A replica gives each thread its own set of those fields without changing the
-    // layer internals. Weights are not copied — the replica shares them with the original and only reads them.
-    //
-    // Determinism: double addition is not associative, so the result depends on how the batch is
-    // split. But both the split and the summation order depend only on the number of replicas, not
-    // on which thread finishes first — the same seed and the same Workers give a bit-identical
-    // result on the same platform (on another OS Math.Exp/Math.Tanh may differ in the last bit).
+    // Data-parallel training of one batch across model replicas (Train.Workers > 1):
+    //   1. the parameters not shared by reference (neuron biases) are copied into the replicas,
+    //   2. each replica computes a contiguous chunk of the batch on its own thread,
+    //   3. gradients and loss are added to the original IN A FIXED replica ORDER,
+    //   4. the caller runs UpdateParams on the original, single-threaded.
+    // Replicas, not locks: layers keep activations in fields (`output`, `Neuron.inputs`, …), so only
+    // one sample may pass a layer at a time. A replica has its own fields and shares the weights read-only.
+    // Determinism: the split and the summation order depend only on the replica count, so the same seed
+    // and Workers give a bit-identical result on one platform (another OS may differ in Math.Exp's last bit).
     internal sealed class ReplicaPool
     {
         private readonly NeuralNetwork _original;
@@ -89,6 +80,8 @@ namespace MDNN
 
             RunOnReplicas(used, w =>
             {
+                // Multiply before dividing: the chunks then cover 0..count-1 exactly, with sizes
+                // differing by at most one.
                 int from = count * w / used;
                 int to = count * (w + 1) / used;
 
@@ -144,6 +137,7 @@ namespace MDNN
 
             RunOnReplicas(used, w =>
             {
+                // the same split as in Map, shifted to start
                 int from = start + count * w / used;
                 int to = start + count * (w + 1) / used;
 

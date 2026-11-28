@@ -13,9 +13,9 @@ namespace MDNN.Serialization
             set; 
         }
 
-        // A required layer field from the file. Fields are nullable because they CAN be missing in
-        // the JSON — previously they were used as if always present, so a damaged file (e.g. without
-        // "Kernel") crashed with a NullReferenceException deep in the layer constructor.
+        // A required layer field from the file. Fields are nullable because they CAN be missing in a
+        // damaged file; this turns that into a clear error instead of a NullReferenceException deep in
+        // the layer constructor.
         internal static T Required<T>(T? value, string layerType, string field) where T : class
             => value ?? throw new ModelFileCorruptedException(
                 $"Layer {layerType} in the model file is missing the field '{field}'.");
@@ -35,7 +35,7 @@ namespace MDNN.Serialization
         }
 
         // Neurons from the file: at least one, none null, each with weights, all with the same number of
-        // them. Previously a null neuron or "Weights": null crashed with NullReferenceException.
+        // them (`inputCount`, or the first neuron's count when not known).
         internal static void RequireNeurons(List<ExportNeuron> neurons, string layerType, int? inputCount)
         {
             RequireNotEmpty(neurons, layerType, "Neurons");
@@ -53,7 +53,7 @@ namespace MDNN.Serialization
             }
         }
 
-        // An empty list of neurons/kernels: previously it crashed with IndexOutOfRange on neurons[0].
+        // An empty list of neurons/kernels would otherwise fail with IndexOutOfRange on neurons[0].
         internal static void RequireNotEmpty(System.Collections.ICollection value, string layerType, string field)
         {
             if (value.Count == 0)
@@ -74,8 +74,8 @@ namespace MDNN.Serialization
 
         public List<ExportNeuron>? Neurons { get; set; }
 
-        // An output layer whose size comes from the targets (Dense.FromTargets). Written only when true,
-        // so files of ordinary layers stay as they were; a missing key reads as false.
+        // An output layer whose size comes from the targets (Dense.FromTargets). Both flags are written
+        // only when true, so files of ordinary layers do not carry them; a missing key reads as false.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SizeFromTargets { get; set; }
 
@@ -131,10 +131,8 @@ namespace MDNN.Serialization
             LayerType = "Conv";
             Kernel = layer.Kernels;
             Biases = layer.Biases;
-            // .Name, not .ToString() — ToString() gives the type name ("MDNN.Activations.ReLU"),
-            // which FromName previously did not recognize and fell back to Linear, so a trained CNN
-            // silently behaved as a linear network after loading. Files saved via ToString() are now
-            // recognized by the factory (it shortens the type name).
+            // .Name, not .ToString(): ToString() gives the type name ("MDNN.Activations.ReLU").
+            // Files that hold such a type name still load — the factory shortens it.
             Name_of_activation_function = layer.Activation.Name;
             Padding = layer.Padding;
             InputShape = layer.InputShape!;   // only a built layer is saved
@@ -161,7 +159,6 @@ namespace MDNN.Serialization
         }
     }
 
-    // RNN layer
     internal class ExportRnnLayer : BaseExportLayer
     {
         public string? Name_of_activation_function { get; set; }

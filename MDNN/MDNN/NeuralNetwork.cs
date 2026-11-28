@@ -24,9 +24,7 @@ namespace MDNN
         /// The model's configuration (loss, optimizer, random source, regularization).
         /// </summary>
         public NetworkContext Context => context;
-        // Computed from the current layers every time — previously it was cached and
-        // Add/Insert/RemoveAt did not invalidate the cache, so a file saved after Info() and a
-        // subsequent Add() carried a stale schema.
+        // Computed from the current layers every time, so it cannot go stale after a structure change.
         /// <summary>
         /// Layer names in order, e.g. <c>"[Dense,Dense]"</c>.
         /// </summary>
@@ -63,11 +61,8 @@ namespace MDNN
                               IReadOnlyList<ActivationFunction>? activations = null)
         {
             // Weights come from the file, so the seed does not affect initialization — but it does
-            // affect dataset shuffling and sample selection, which matters when continuing training.
-            //
-            // An explicitly passed seed wins; otherwise the one from the file is used (saved since
-            // format v1), so a loaded model knows how it was created. If the file has no seed (old
-            // format), it stays null.
+            // affect shuffling and sample selection when training continues. An explicit seed wins,
+            // otherwise the file's; a file without one (old format) leaves it null.
             int? effectiveSeed = seed ?? loadModel.Seed;
 
             if (effectiveSeed != null)
@@ -334,12 +329,10 @@ namespace MDNN
             return new NeuralNetwork(this);
         }
 
-        // A seeded model that is partly built cannot be copied: its built layers drew from the seeded
-        // generator, and System.Random cannot be copied at its position — the copy's generator starts
-        // from the seed again. The copy would then build its remaining layers from the very numbers its
-        // first layers were drawn from (measured: the output weights came out as the first hidden
-        // weights, only scaled), i.e. layers with correlated initial weights. A fully built model has
-        // nothing left to draw weights for, and a model that is not built at all draws them all anew.
+        // System.Random cannot be copied at its position, so the copy's generator starts from the seed
+        // again. A partly built copy would draw its remaining layers from the numbers its first layers
+        // already used (measured: the output weights came out as the first hidden weights, scaled).
+        // A fully built or a never built model has no such overlap.
         private void RequireClonableGenerator()
         {
             IReadOnlyList<Layer> layers = layerManager.Layers;
@@ -395,13 +388,13 @@ namespace MDNN
             return new NetworkSaveLoadManager(this, includeOptimizerState).SaveToString();
         }
 
-        // Overwrites layers/optimizer/loss with the snapshot BUT keeps the object identity and its Train
-        // (and thus the split datasets). The caller keeps the same `model`, which is now the best one —
-        // no divergence as with `model = LoadModel(...)`. The context (and its InputShape /
-        // SequenceTrain) is kept, so the test branch detects sequence mode correctly.
         /// <summary>
         /// Loads a saved model into THIS instance, keeping the object identity and its <see cref="Train"/>.
         /// </summary>
+        /// <remarks>
+        /// Unlike <c>model = LoadModel(...)</c>, every existing reference to the model sees the loaded
+        /// layers, optimizer and loss; the split datasets and the training settings stay.
+        /// </remarks>
         /// <param name="path">Path to the model file.</param>
         public void LoadWeightsInPlace(string path)
         {
@@ -444,12 +437,9 @@ namespace MDNN
         private void ApplyLoaded(NetworkSaveLoadManager loaded)
         {
             // A custom optimizer/loss that cannot be constructed by name is taken from the model's
-            // context. Without this, TrainLoop with a custom optimizer or loss crashed at the end when
-            // restoring the best model from the snapshot.
-            //
-            // Resolved into locals and written to the context only once the layers are loaded:
-            // previously the context got the file's optimizer first, so a file that then failed to
-            // load left the model reporting an optimizer its layers did not have.
+            // context (TrainLoop restores its best-model snapshot through here). Written to the context
+            // only once the layers are loaded, so a file that fails to load cannot leave the model
+            // reporting an optimizer its layers do not have.
             Optimizer optimizer = Optimizer.ResolveForLoad(loaded.Optimizer, context.Optimizer, ownWins: false);
             Loss loss = Loss.ResolveForLoad(loaded.Loss_functions, context.Loss, ownWins: false);
             Optimizer previousOptimizer = context.Optimizer;
@@ -461,15 +451,10 @@ namespace MDNN
 
             try
             {
-                // The file describes the same architecture (always so for the best-model snapshot of
-                // TrainLoop) → the parameters are copied INTO the existing layers. Previously new layer
-                // objects were built from the file: a reference the user held to a layer then pointed
-                // outside the model (with the weights of the last epoch, not the best one), and a model
-                // with a custom activation crashed at the very end of training — the file only has its
-                // name, which cannot be turned back into an instance.
-                //
-                // A different architecture (LoadWeightsInPlace with another model's file) still gets new
-                // layers, as before. Either way a damaged file throws before the model changes.
+                // The same architecture (always so for TrainLoop's best-model snapshot): the parameters
+                // are copied INTO the existing layers, so the user's references to them stay valid and
+                // custom activations, which the file has only by name, are kept. A different architecture
+                // gets new layers. Either way a damaged file throws before the model changes.
                 if (!layerManager.TryImportParameters(loaded.Layers, optimizer))
                 {
                     context.Optimizer = optimizer;   // the loading constructor clones it into the new layers
@@ -497,7 +482,6 @@ namespace MDNN
             finally
             {
                 // Whatever happened, a later change of Context.Optimizer must reach the layers again.
-                // Previously a file that failed to load left the hook disconnected for good.
                 layerManager.ConnectContextChanges();
             }
         }

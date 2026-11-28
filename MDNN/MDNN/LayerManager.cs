@@ -18,17 +18,14 @@ namespace MDNN
     {
         private List<Layer> layersList = new List<Layer>();
 
-        // Read-only view: layers are added and removed only through Hidden, ReplaceOutput and
-        // ReplaceAll, which also decide which built layers no longer fit.
         /// <summary>
         /// All layers in order, from input to output (read-only; change them via <see cref="Hidden"/>,
         /// <see cref="ReplaceOutput"/> or <see cref="ReplaceAll"/>).
         /// </summary>
         public IReadOnlyList<Layer> Layers => layersList;
 
-        // The model is split into its hidden layers and the output layer, and each part has its own
-        // API — so it is clear from the call alone which of the two it touches. (The input needs no
-        // layer of its own: the first layer adapts to the shape of the data.)
+        // Hidden layers and the output layer have separate APIs, so the call alone shows which part it
+        // touches. The input needs no layer of its own: the first layer adapts to the shape of the data.
         /// <summary>
         /// The hidden layers (all except the output layer), with their own Add/Insert/RemoveAt/Clear/Replace.
         /// </summary>
@@ -91,9 +88,8 @@ namespace MDNN
             ConnectContextChanges();
             layersList = new List<Layer>();
 
-            // The model's optimizer is passed to the layers directly. Previously the global
-            // GeneralNeuralNetworkSettings.DefaultOptimizer was overwritten for this and the constructors
-            // cloned from it — two loads on two threads could swap each other's optimizer.
+            // The model's optimizer is passed to the layers directly, not through the global default
+            // optimizer: two loads on two threads would swap each other's optimizer there.
             MDNN.Optimizers.Optimizer optimizer = context.Optimizer;
 
             foreach (BaseExportLayer layer in exportLayers)
@@ -104,12 +100,9 @@ namespace MDNN
             foreach (Layer l in layersList) l.Context = context;
             MarkLayerRoles();
 
-            // A loaded model is built — the input it is built for is the one of its first layer.
-            // (Previously Context did not know it at all and EffectiveInputShape() had to fall back
-            // to the first layer: two sources of truth for one piece of information.)
-            //
-            // Overwritten even when the context already knows a shape: LoadWeightsInPlace with a file
-            // of a DIFFERENT architecture ends up here, and the old shape would then be a lie.
+            // A loaded model is built for the input of its first layer; the context is the single
+            // place that records it. Overwritten even when the context already knows a shape:
+            // LoadWeightsInPlace with a file of a DIFFERENT architecture ends up here.
             context.InputShape = layersList.Count > 0 && layersList[0].InputShape != null
                 ? (int[])layersList[0].InputShape!.Clone()
                 : null;
@@ -132,11 +125,9 @@ namespace MDNN
         }
 
         // NeuralNetwork.Clone: the same layers for the model with `target` (its optimizer already set).
-        // A built layer is copied with its weights and optimizer state, through its saved form — the same
-        // result as saving and loading, but it keeps the layer's own activation instance (a custom one too,
-        // which loading by name could not create), and its gradients accumulated since the last update.
-        // An unbuilt layer is copied as a description (a half-built seeded model is refused before this,
-        // see NeuralNetwork.Clone).
+        // A built layer goes through its saved form (weights, optimizer state) but keeps its own
+        // activation instance, which loading by name could not create for a custom one, and its
+        // accumulated gradients. An unbuilt layer is copied as a description.
         internal LayerManager CloneFor(NetworkContext target)
         {
             var copies = new List<Layer>(layersList.Count);
@@ -237,11 +228,10 @@ namespace MDNN
             context.LossChanged = OnLossChanged;
         }
 
-        // The model got a different loss. An output layer whose activation follows the loss follows it
-        // now too — previously it kept the activation chosen for the OLD loss (Softmax stayed after a
-        // switch from CrossEntropy to MSE) while still reporting that it followed the loss. The weights
-        // stay: an activation has no parameters. Called BEFORE the loss is stored, so a loss the
-        // activation cannot be chosen for throws and leaves the model unchanged.
+        // The model got a different loss: an output layer whose activation follows the loss picks it
+        // again (otherwise Softmax would stay after a switch from CrossEntropy to MSE). The weights stay,
+        // an activation has no parameters. Called BEFORE the loss is stored, so a loss no activation can
+        // be chosen for throws and leaves the model unchanged.
         private void OnLossChanged(MDNN.Losses.Loss loss)
         {
             if (AutomaticOutput is { ActivationFromLoss: true, NeuronCount: > 0 } output)
@@ -250,11 +240,10 @@ namespace MDNN
             }
         }
 
-        // A layer joining the model. A BUILT layer that comes from elsewhere — built on its own with
-        // Build(), or moved from another model — has its neurons' optimizer from there (the global
-        // default, or the other model's). It gets a fresh clone of THIS model's optimizer; previously it
-        // kept training with the old one while the model reported its own. A layer already in this
-        // model (ReplaceAll may reuse it) keeps its optimizer and its state.
+        // A layer joining the model. A BUILT layer from elsewhere (built on its own with Build(), or
+        // moved from another model) has its neurons' optimizer from there, so it gets a fresh clone of
+        // THIS model's optimizer. A layer already in this model (ReplaceAll may reuse it) keeps its
+        // optimizer and its state.
         private void Attach(Layer layer)
         {
             if (ReferenceEquals(layer.Context, context))
@@ -277,6 +266,7 @@ namespace MDNN
         /// </summary>
         /// <param name="inputShape">Shape of one input sample; <c>null</c> = the shape the model is already built for.</param>
         /// <exception cref="ArgumentException">The model is built for a different input shape — see <see cref="Rebuild"/>.</exception>
+        /// <exception cref="InvalidOperationException"><paramref name="inputShape"/> is <c>null</c> and the model has no input shape yet.</exception>
         public void SetInputShape(int[]? inputShape = null)
         {
             int[] shape = inputShape ?? context.InputShape ?? throw new InvalidOperationException(
@@ -339,9 +329,8 @@ namespace MDNN
         }
 
         // The ONE place that decides whether the model can take a sample of this shape and builds
-        // whatever is missing. Previously five places did their own version of it (GetResults, Fit,
-        // Evaluate, TrainLoop, SimpleTrainLoop), each inferring the shape a little differently, and
-        // SimpleTrainLoop silently re-randomized the first layer when the data got wider.
+        // whatever is missing, so GetResults, Fit, Evaluate and the training loops all infer the
+        // shape the same way.
         //
         // `targetShape` = shape of one target, when the caller has targets (Fit, TrainLoop, Evaluate);
         // an output layer sized by the targets gets its size from it. `requireOutput` = false builds
@@ -354,9 +343,8 @@ namespace MDNN
             bool rebuildIncompatible = rebuildIncompatibleOnNextPass;
 
             // The data are checked BEFORE the output layer takes its size from the targets: a call that
-            // fails must not leave anything behind. Previously Fit(wrong input, targets[3]) first fixed
-            // the output at 3 and only then failed on the input; the corrected Fit with targets[2] was
-            // then rejected as "built for 3 values", although that layer had never been built.
+            // fails must leave nothing behind, or Fit(wrong input, targets[3]) would fix the output at 3
+            // and the corrected Fit with targets[2] would be rejected.
             if (!rebuildIncompatible)
             {
                 CheckInput(sampleShape);
@@ -372,10 +360,9 @@ namespace MDNN
                     rebuildIncompatibleOnNextPass = false;
                 }
 
-                // Also when every layer is built but the model has never recorded its input — the
-                // layers were built on their own (Build) before going into the model. BuildChain then
-                // only checks them against the plan and records the shape; previously the model stayed
-                // "without input" and training refused to start.
+                // Also when every layer is built but the model has never recorded its input (the
+                // layers were built on their own with Build): BuildChain then only checks them against
+                // the plan and records the shape, without which training would refuse to start.
                 else if (NeedsBuild)
                 {
                     BuildChain(sampleShape, invalidateIncompatible: false, requireOutput);
@@ -391,9 +378,9 @@ namespace MDNN
         }
 
         // Training setup (TrainLoop): checks the data against the model, but builds only a model
-        // that has never been built. A built model that got new layers (Add/Insert) builds them on
-        // its first pass, exactly as before — building them here would move their random draws in
-        // front of the epoch shuffle and change the result of a seeded run.
+        // that has never been built. New layers of a built model (Add/Insert) are built on the first
+        // pass: building them here would move their random draws in front of the epoch shuffle and
+        // change the result of a seeded run.
         internal void PrepareFor(int[] sampleShape, int[] targetShape)
         {
             if (context.InputShape == null || rebuildIncompatibleOnNextPass)
@@ -416,14 +403,10 @@ namespace MDNN
         // Is it still waiting for the targets?
         private bool OutputWaitsForTargets => AutomaticOutput is { NeuronCount: 0 };
 
-        // The model got targets of this shape. An output layer sized by the targets gets its size from
-        // them; once it has one, targets of another size are an error — the same rule as for the input
-        // (a model trained on 10 classes does not silently become one for 12). RebuildIncompatible()
-        // allows it: the output layer is rebuilt for the new size, the hidden layers keep their weights.
-        // A fixed output layer is not checked here — the backward pass reports a target of the wrong size.
-        //
-        // Returns how to undo the change if the build that follows fails (null = nothing changed):
-        // the output layer goes back to waiting for targets and the permission is restored.
+        // An output layer sized by the targets gets its size from them; once it has one, targets of
+        // another size are an error, as for the input (10 classes do not silently become 12) — unless
+        // RebuildIncompatible() allowed it. A fixed output layer is checked by the backward pass instead.
+        // Returns how to undo the change if the build that follows fails (null = nothing changed).
         private Action? PrepareOutputFor(int[] targetShape)
         {
             bool hadPermission = acceptNewTargetSize;
@@ -599,8 +582,8 @@ namespace MDNN
         // ---------------------------------------------------------------- structure
 
         // Every change of the structure goes through here. The change is made on a COPY of the list,
-        // planned and only then committed — a layer that does not fit throws before the model has
-        // changed (previously the layer was already in the list when the error came).
+        // planned and only then committed, so a layer that does not fit throws before the model has
+        // changed.
         //
         // If the model is built, the built layers whose input the change shifts (typically the layer
         // right after an inserted or removed one) go back to being descriptions and are built again
@@ -654,13 +637,11 @@ namespace MDNN
 
         // ---------------------------------------------------------------- one layer instance, one place
         //
-        // A layer keeps the state of ONE pass (its outputs, the inputs in its neurons, the dropout
-        // mask, the accumulated gradients). The same instance at two positions — or in two models —
-        // shares all of it: the second pass overwrites what the first one left for the backward
-        // pass. Measured with the same Dense at two positions: the gradient of its weight came out
-        // −0.0063 instead of 0.0736 — the wrong SIGN, so the model would silently learn in the
-        // wrong direction. Sharing weights between positions is a real technique (tied weights),
-        // but it needs its own support; until then an error beats a silently wrong gradient.
+        // A layer keeps the state of ONE pass (outputs, neuron inputs, dropout mask, gradients). The
+        // same instance at two positions or in two models shares it, and the second pass overwrites
+        // what the first left for the backward pass. Measured with one Dense at two positions: weight
+        // gradient −0.0063 instead of 0.0736, the wrong SIGN. Tied weights would need their own
+        // support; until then an error beats a silently wrong gradient.
 
         // `chain` = the layers the new one would join (the model's list, or the part of a new list
         // checked so far). A layer of THIS model that is not in `chain` is fine — Replace may reuse it.

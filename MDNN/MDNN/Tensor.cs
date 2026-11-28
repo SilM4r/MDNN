@@ -62,17 +62,10 @@
                 return;
             }
 
-            // A jagged array always has Rank 1, so the shape CANNOT be read from Rank. The
-            // constructor used to do exactly that: double[4][4][1] became Shape [4] over 16
-            // elements, Conv silently returned nonsense ([1,1,2] instead of [3,3,2]) and Dense
-            // threw IndexOutOfRange. GetJaggedShape also rejects irregular arrays.
-            //
-            // Uses the flat path, not ConvertJaggedToMulti (Array.CreateInstance + per-element
-            // SetValue = reflection and boxing on every double). Measured on 5000×784:
-            //   double[][]  360.0 ms / 748.0 MB      <- reflection path
-            //   int[][]      12.9 ms /  29.9 MB      <- flat path
-            //
-            // int/float are converted to double right away, so OriginalInput is double like everywhere else.
+            // A jagged array always has Rank 1, so its shape CANNOT be read from Rank (double[4][4][1]
+            // would become [4]); GetJaggedShape walks the levels and rejects irregular arrays.
+            // The flat path avoids ConvertJaggedToMulti's reflection and boxing — measured on 5000×784:
+            // 360 ms / 748 MB via reflection, 12.9 ms / 29.9 MB flat. int/float become double right away.
             Shape = isJagged
                 ? GetJaggedShape(input)
                 : Enumerable.Range(0, input.Rank).Select(input.GetLength).ToArray();
@@ -110,13 +103,9 @@
             _originalInput = null;
         }
 
-        // Previously this used Array.CreateInstance + a recursive FillSubTensor copying element
-        // by element via GetValue/SetValue — reflection and boxing on every double. Measured:
-        // 48 KB allocated per ONE sample slice. `TrainLoop` calls this for every sample of every
-        // epoch: for MNIST (49k samples, 20 epochs) that is ~1M calls, tens of GB just for slicing.
-        //
-        // The data is flat in row-major order, so the slice is a contiguous block — compute the
-        // offset and length and copy once.
+        // The data is flat in row-major order, so the slice is one contiguous block copied at once.
+        // TrainLoop slices every sample of every epoch (~1M calls for MNIST over 20 epochs), so an
+        // element-wise copy via GetValue/SetValue (measured: 48 KB per slice) would cost tens of GB.
         /// <summary>
         /// Returns the sub-tensor selected by fixing the first <c>indices.Length</c> dimensions
         /// (e.g. <c>GetSubTensor(i)</c> = the i-th sample). The result is a copy.
@@ -192,19 +181,15 @@
             Array.Copy(Data, start * sampleSize, slicedData, 0, length * sampleSize);
 
             int[] newShape = (int[])Shape.Clone();
-            newShape[0] = length; // the first dimension is now shortened
+            newShape[0] = length;
 
             return new Tensor(slicedData, newShape);
         }
 
-        // Layers return their output through this. They used to do `new Tensor(output)`, but
-        // `output` is a working array the layer overwrites on every pass, and Tensor copies the
-        // data only on the first access to `.Data`. A result kept from the first forward pass
-        // therefore CHANGED RETROACTIVELY after the second one.
-        //
-        // It costs nothing extra: `new Tensor(array)` computes Shape via LINQ and makes the copy
-        // in `FlattenArray` on first read anyway. Here `_data` is set directly — the same one copy,
-        // minus the LINQ. Measured: 200k passes over a 128-neuron layer 21 ms / 243 MB → 13 ms / 214 MB.
+        // Layers return their output through this. The copy is needed: the source is a working array
+        // the layer overwrites on every pass, and `new Tensor(array)` copies only on the first read of
+        // Data, so a kept result would change after the next pass. Compared with `new Tensor(array)` it
+        // skips the LINQ: 200k passes over a 128-neuron layer 21 ms / 243 MB → 13 ms / 214 MB.
         /// <summary>
         /// A snapshot of the vector as a 1D tensor — a COPY, not a window into the source array.
         /// </summary>
@@ -213,12 +198,9 @@
             return new Tensor((double[])source.Clone(), new int[] { source.Length });
         }
 
-        // Flattens an [h][w][c] jagged array directly into a Tensor of the given shape.
-        //
-        // Conv and MaxPool used to return `new Tensor(ConvertJaggedToMulti(output))`, which on
-        // EVERY forward pass built a copy of the whole output via reflection (Array.CreateInstance
-        // + per-element SetValue, i.e. boxing on every double). Measured: 8 MB allocated per CNN
-        // sample. Here it is a single pass writing into a flat array.
+        // Flattens an [h][w][c] jagged array directly into a Tensor of the given shape, in one pass.
+        // Conv and MaxPool call it on every forward pass; going through ConvertJaggedToMulti
+        // (reflection, boxing on every double) measured 8 MB allocated per CNN sample.
         internal static Tensor FromJagged3D(double[][][] source, int[] shape)
         {
             double[] flat = new double[shape[0] * shape[1] * shape[2]];
@@ -243,19 +225,15 @@
         {
             int[] shape = GetJaggedShape(jaggedArray);
 
-            // Create an empty multidimensional array of the matching shape
             Array multiArray = Array.CreateInstance(typeof(double), shape);
 
-            // Recursively copy the values into the multidimensional array
             CopyJaggedToMulti(jaggedArray, multiArray, new int[0]);
 
             return multiArray;
         }
 
-        // Scalar type of the array. Unwraps ALL levels of a jagged array, not just one. Previously
-        // only one level was peeled, so `double[][]` passed but `double[][][]` failed with
-        // "invalid type on input array" — exactly the shape of sequence data
-        // ([sequence][step][feature]), the very case sequence training exists for.
+        // Scalar type of the array. Unwraps ALL levels of a jagged array, not just one:
+        // double[][][] is the shape of sequence data ([sequence][step][feature]).
         private static Type ScalarType(Array array, out bool isJagged)
         {
             Type elementType = array.GetType().GetElementType()!;
@@ -267,9 +245,7 @@
                 isJagged = true;
             }
 
-            // Compare types, not names: .NET names are "Int32"/"Single"/"Double", so the former
-            // check for "Int"/"Float" never matched and the library rejected int and float inputs —
-            // even though its own error message promised them.
+            // Compare types, not names: the .NET names are "Int32"/"Single"/"Double", not "Int"/"Float".
             if (elementType != typeof(double) && elementType != typeof(int) && elementType != typeof(float))
             {
                 throw new ArgumentException(
@@ -279,14 +255,9 @@
             return elementType;
         }
 
-        // Shape of a jagged array — and a check that it really is REGULAR.
-        //
-        // The shape is taken from the first sub-array at each level. Without the check the rest
-        // was silently assumed to match, so an irregular array passed and the data got scrambled:
-        //   int[][] { {1,2}, {3,4,5}, {6} }  ->  shape [3,2] over six elements
-        // Six elements fit into 3×2, so not even the length gave it away. For double[][] it
-        // instead threw IndexOutOfRange deep in the copying — three types, three different
-        // behaviours, none of them correct.
+        // Shape of a jagged array, taken from the first sub-array at each level — and a check that
+        // the array really is REGULAR. Without it int[][] { {1,2}, {3,4,5}, {6} } would pass as
+        // [3,2] with scrambled data: six elements fit into 3×2, so not even the length gives it away.
         private static int[] GetJaggedShape(Array array)
         {
             List<int> shape = new List<int>();
@@ -358,14 +329,9 @@
         }
 
         // Flattens any array (1D, multidimensional or jagged) into a double[] in row-major order.
-        //
-        // Previously this was `foreach (var item in array)` over `System.Array` plus a `List<double>`.
-        // Both hurt: foreach over an untyped Array yields `object`, so EVERY double was boxed, and
-        // the List reallocated as it doubled. A 6 KB payload (784 doubles) cost ~40 KB of
-        // allocations, 6.5× overhead — and `Tensor.Data` is called practically all the time.
-        //
-        // Now: compute the exact length first, allocate one array, and copy along typed paths.
-        // For double of any rank, Buffer.BlockCopy is enough.
+        // Exact length first, one allocation, typed copy paths: foreach over an untyped Array boxes
+        // every double (measured: ~40 KB allocated for 784 doubles, 6.5× the payload), and Data is
+        // read practically all the time.
         private static double[] FlattenArray(Array array)
         {
             double[] result = new double[CountElements(array)];

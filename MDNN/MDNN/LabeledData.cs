@@ -1,12 +1,10 @@
 namespace MDNN
 {
-    // Previously valid/test were supplied through four independent setters (`ValidInputs`,
-    // `ValidTargets`, …). Setting the inputs and forgetting the targets was silently allowed:
-    // training started and crashed only at the first valid report, far from the actual mistake.
-    // Binding inputs and targets into one object makes that state impossible.
-    //
-    // Naming note: NOT `Dataset`/`DataSet` — `Train.cs` has `using System.Data`, where `DataSet`
-    // is something else entirely.
+    // Inputs and targets travel as one object, so a set with inputs but no targets cannot be
+    // passed; with separate setters the mistake would surface only at the first valid report,
+    // far from its cause.
+    // Not named `Dataset`/`DataSet` — `Train.cs` has `using System.Data`, where `DataSet` is
+    // something else entirely.
     /// <summary>
     /// A pair of inputs and their expected outputs (targets). Exists so that one cannot be
     /// passed without the other.
