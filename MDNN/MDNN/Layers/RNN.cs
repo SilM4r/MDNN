@@ -87,7 +87,7 @@ namespace MDNN.Layers
             this.activation_func = activation ?? GeneralNeuralNetworkSettings.DefaultHiddenActivation;
             CheckIsActivationFuncIsNotApplyToLayer();
 
-            // no placeholder neurons — see the Dense constructor
+            // the neurons exist only once the layer is built — see the Dense constructor
             NeuronCount = neuronCount;
             neurons = new List<Neuron>();
 
@@ -95,11 +95,10 @@ namespace MDNN.Layers
             raw_output = new double[neuronCount];
         }
 
-        // A layer-wide activation (softmax) on RNN used to be broken: ApplyToLayer was applied to
-        // `output`, i.e. to values that had ALREADY gone through the per-neuron activation (double
-        // activation), while raw_output and the RTRL sensitivities stayed on the pre-softmax path.
-        // Until it gets a proper design, an explicit error beats silent nonsense.
-        // Same policy as Conv (CheckIsActivationFuncIsNotApplyToLayer).
+        // A layer-wide activation (softmax) would act on `output`, i.e. on values ALREADY through
+        // the per-neuron activation, while raw_output and the RTRL sensitivities stay on the
+        // pre-softmax path. Until it gets a proper design, an explicit error beats silent nonsense
+        // (the same policy as Conv).
         private void CheckIsActivationFuncIsNotApplyToLayer()
         {
             if (activation_func.AppliesToLayer)
@@ -115,7 +114,7 @@ namespace MDNN.Layers
         /// </summary>
         public void ResetSequence()
         {
-            // new sequence → zero the hidden state and the RTRL sensitivities (reallocation = zeroing)
+            // a new array is a zeroed one: h(t-1) = 0 and no sensitivities carried over
             output = new double[NeuronCount];
             AllocateSensitivities();
         }
@@ -304,16 +303,13 @@ namespace MDNN.Layers
                     $"The gradient from above has {gradOut.Length} elements, the layer {neurons.Count} neurons.");
 
             // `gradOutput` is exactly the RTRL immediate gradient g_imm = ∂L/∂h_j, WITHOUT the
-            // activation derivative, so it is used directly. (Previously it had to be stored in
-            // the field `gImm` because two separate methods computed the backward pass.)
+            // activation derivative, so it is used directly.
             //
-            // Note: the recurrent weight does not feed into the input gradient — RTRL does not
-            // capture the contribution back in time. A known limitation, not an oversight (see README).
+            // The recurrent weight does not feed into the input gradient — RTRL does not capture
+            // the contribution back in time. A known limitation, not an oversight (see README).
 
-            // When the caller does not want the input gradient, it is not even allocated — and,
-            // more importantly, an EMPTY tensor is returned, not an array of zeros. The contract in
-            // Layer.cs says so explicitly: a mistake should fail on the length, not as a silently
-            // wrong result. Previously RNN was the only one of the four layers that deviated.
+            // Without an input gradient nothing is allocated and an EMPTY tensor is returned, not
+            // zeros — see Layer.Backward.
             double[] gradInput = computeInputGradient ? new double[inputCount] : Array.Empty<double>();
 
             for (int j = 0; j < neurons.Count; j++)

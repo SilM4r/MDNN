@@ -13,11 +13,9 @@ namespace MDNN.Layers
         /// <inheritdoc/>
         public override string Name => "Conv";
 
-        /// <summary>Snapshot of the last output (after activation) with shape <c>[h,w,filters]</c>.</summary>
-        // Same shape as FeedForward returns. Previously this was `new Tensor(output)` over the
-        // jagged array: `double[][][]` has Rank 1, so Shape came out as [outH] instead of
-        // [h,w,channels]. The data were right, the Shape was not — visible only when Conv is the
-        // output layer and someone reads Shape. It was also a view into the working array, not a snapshot.
+        /// <summary>Snapshot of the last output (after activation) with shape <c>[h,w,filters]</c>, as returned by FeedForward.</summary>
+        // FromJagged3D with the explicit shape: a jagged `double[][][]` has Rank 1, so a plain
+        // Tensor over it would get Shape [outH] instead of [h,w,filters].
         public override Tensor Output => Tensor.FromJagged3D(output, OutputShape!);
 
         /// <summary>Snapshot of the last output before activation, shape <c>[h,w,filters]</c>.</summary>
@@ -41,7 +39,7 @@ namespace MDNN.Layers
         public int KernelSize => kernelRows;
 
         /// <summary>Kernel weights indexed <c>[filter][kernelRow][kernelCol][inputChannel]</c>; empty until the layer is built.</summary>
-        public double[][][][] Kernels  // [numFilters][kernelRows][kernelCols][inputChannels]
+        public double[][][][] Kernels
         {
             get { return kernels; }
         }
@@ -58,9 +56,7 @@ namespace MDNN.Layers
 
         // ---------------------------------------------------------------- description
         //
-        // Previously the kernel size was not stored anywhere: the constructor created placeholder
-        // kernels with ZERO input channels and the size was read back as kernels[0].Length. The
-        // description is now explicit, and the kernels exist only once the layer is built.
+        // Stored explicitly: the kernels, and so their shape, exist only once the layer is built.
         private readonly int filters;
         private readonly int kernelRows;
         private readonly int kernelCols;
@@ -119,8 +115,7 @@ namespace MDNN.Layers
                 optimizer.ImportState(layer.OptimizerState);
             }
 
-            // The same allocation as when building — previously the loading constructor had its own
-            // copy of it, a second path that could drift from the first.
+            // The same allocation as when building, so the two paths cannot drift apart.
             MarkBuiltFromFile(inputShape);
             AllocateBuffers(InputShape!, OutputShape!);
             dBiases = new double[filters];
@@ -130,9 +125,9 @@ namespace MDNN.Layers
         }
 
         // The kernels from a file must be a regular [filters][rows][cols][channels] block whose channel
-        // count matches the input, with one bias per filter. Previously only their presence was
-        // checked: "Kernel": [[]] crashed with IndexOutOfRange in this constructor, and a file whose
-        // kernel channels differed from InputShape loaded fine and failed deep in forward or update.
+        // count matches the input, with one bias per filter. Otherwise "Kernel": [[]] would crash with
+        // IndexOutOfRange in the constructor, and mismatched channels would load fine and fail deep in
+        // forward or update.
         private void ValidateSavedKernels(double[][][][] saved, double[] savedBiases, int channels)
         {
             string Problem()
@@ -248,7 +243,8 @@ namespace MDNN.Layers
             biases = new double[filters];
             dBiases = new double[filters];
 
-            // He-uniform; the same loop order as before, so a seeded model gets the same kernels
+            // He-uniform. The loop order decides which kernels a seed gives; changing it would
+            // change every seeded model.
             double fanIn = kernelRows * kernelCols * channels;
             double limit = Math.Sqrt(6.0 / fanIn);
 
@@ -455,21 +451,14 @@ namespace MDNN.Layers
         /// <inheritdoc/>
         public override Tensor FeedForward(Tensor input)
         {
-            // The shape must match the one the layer is BUILT for. Previously this was never
-            // compared: the copy loop below followed the incoming tensor's shape, but the
-            // convolution then ran on the built shapes. A smaller input overwrote only
-            // its corner and the rest was computed from leftovers of the previous sample —
-            // silently, without an exception.
-            //
-            // The shape is normalized only FOR THIS METHOD. Previously inputs.Reshape(...) was
-            // called instead, so the layer changed the shape of the caller's tensor — after a pass
-            // through the model the user held a different Shape than they had given.
+            // The shape must match the one the layer is BUILT for: the copy below follows the
+            // incoming shape but the convolution runs on the built one, so a smaller input would be
+            // silently mixed with leftovers of the previous sample. The normalized shape is local —
+            // the caller's tensor is never reshaped.
             int[] shape = SpatialShape.RequireBuiltShape(input.Shape, InputShape ?? Array.Empty<int>(), Name);
 
-            // Reads straight from the flat data. Previously this was (double[,,])ToArray(),
-            // which forced building a multi-dim copy via Array.CreateInstance + per-element
-            // SetValue — reflection and boxing on every forward. The row-major order of Data
-            // matches [i,j,k], so a single running index is enough.
+            // Straight from the flat data: its row-major order matches [i,j,k], so one running index
+            // is enough (a multi-dimensional ToArray copy would cost reflection and boxing per element).
             double[] inputValues = input.Data;
 
             int flatIndex = 0;
@@ -499,12 +488,9 @@ namespace MDNN.Layers
             int outH = OutputShape![0];
             int outW = OutputShape[1];
 
-            // For each filter (output channel)
-            //
-            // Jagged-array rows are hoisted one level up (inRow, kRow, pixel, weights) instead of
-            // being indexed in the innermost loop: `paddedInput[i + ki][j + kj][c]` means three heap
-            // hops and three bounds checks on EVERY multiplication. The summation order is the
-            // same, so the result is bit-for-bit identical.
+            // Jagged-array rows are hoisted out of the inner loops (inRow, kRow, pixel, weights):
+            // `paddedInput[i + ki][j + kj][c]` in the innermost loop would mean three heap hops and
+            // three bounds checks on EVERY multiplication. Hoisting does not change the summation order.
             for (int f = 0; f < numFilters; f++)
             {
                 double[][][] kernel = kernels[f];
@@ -530,7 +516,6 @@ namespace MDNN.Layers
                                 }
                             }
                         }
-                        // Add the bias of filter f
                         double result = sum + biases[f];
                         output[i][j][f] = activation_func.Apply(result);
                         raw_output[i][j][f] = result;
@@ -555,7 +540,7 @@ namespace MDNN.Layers
             // Padding – in "same" mode the input is padded exactly as in the forward pass
             double[][][] paddedInput = PadForSame(inputs);
 
-            // 1. dBiases: for each filter, sum all values of dOutput
+            // 1. dBiases: ∂z/∂bias = 1, so a filter's bias gradient is the sum of its dOutput.
             for (int f = 0; f < numFilters; f++)
             {
                 for (int i = 0; i < outH; i++)
@@ -567,7 +552,8 @@ namespace MDNN.Layers
                 }
             }
 
-            // 2. dKernels: for each filter and each kernel element, multiply the matching values of paddedInput and dOutput
+            // 2. dKernels: ∂z[i][j][f] / ∂kernel[f][ki][kj][c] = paddedInput[i + ki][j + kj][c], so each
+            //    kernel element gets the correlation of the input with dOutput.
             for (int f = 0; f < numFilters; f++)
             {
                 for (int ki = 0; ki < kernelRows; ki++)
@@ -608,7 +594,8 @@ namespace MDNN.Layers
 
             int numFilters = kernels.Length;
             int idx = 0;
-            // all filters have the same shape; +1 = the filter's bias
+            // All filters have the same shape; +1 = the filter's bias. `idx` (each filter's kernel,
+            // then its bias) indexes the optimizer state, which is saved with the model — keep the order.
             int perFilter = kernelRows * kernelCols * kernels[0][0][0].Length + 1;
             opt.EnsureCapacity(numFilters * perFilter);
             // L2 applies to kernels (the convolution weights), not to biases — see
@@ -618,7 +605,6 @@ namespace MDNN.Layers
             for (int f = 0; f < numFilters; f++)
             {
                 int inChannels = kernels[f][0][0].Length;
-                // Update the weights of this filter
                 for (int i = 0; i < kernelRows; i++)
                 {
                     for (int j = 0; j < kernelCols; j++)
@@ -631,7 +617,6 @@ namespace MDNN.Layers
                         }
                     }
                 }
-                // Update the bias of this filter
                 biases[f] = opt.Update(biases[f], dBiases[f] / mini_batch_size, idx++);
             }
             mini_batch_size = 0;
@@ -649,7 +634,7 @@ namespace MDNN.Layers
             }
         }
 
-        // ---------------------------------------------------------------- convention B
+        // ---------------------------------------------------------------- backward pass
 
         /// <inheritdoc/>
         public override Tensor Backward(Tensor gradOutput, bool preActivation = false,
@@ -697,7 +682,6 @@ namespace MDNN.Layers
         private Tensor ComputeInputGradientFromDOutput()
         {
             double[][][] dInput;
-            // Input dimensions
             int H = inputs.Length;
             int W = inputs[0].Length;
             int inChannels = inputs[0][0].Length;
@@ -713,13 +697,12 @@ namespace MDNN.Layers
             int paddedH = paddedInput.Length;
             int paddedW = paddedInput[0].Length;
 
-            // Expected output dimensions (dOutput)
             int outH = dOutput.Length;
             int outW = dOutput[0].Length;
 
 
-            // Gradient initialization:
-            // dInput_padded has the same shape as paddedInput: [paddedH][paddedW][inChannels]
+            // The gradient with respect to the PADDED input, [paddedH][paddedW][inChannels]; the
+            // padding is stripped at the end.
             double[][][] dInputPadded = new double[paddedH][][];
             for (int i = 0; i < paddedH; i++)
             {
@@ -730,8 +713,8 @@ namespace MDNN.Layers
                 }
             }
 
-            // 3. dInput (gradient with respect to the padded input)
-            // For each output point the gradient is "spread" back onto the input pixels through the kernel values
+            // Each output gradient is spread back onto the input pixels of its window, weighted by
+            // the kernel: ∂z[i][j][f] / ∂paddedInput[i + ki][j + kj][c] = kernel[f][ki][kj][c].
             for (int f = 0; f < numFilters; f++)
             {
                 double[][][] kernel = kernels[f];
@@ -799,9 +782,9 @@ namespace MDNN.Layers
             }
         }
 
-        // Padding is only "valid" or "same", case-insensitive; it is stored in lower case,
-        // so a plain comparison is enough later on. Previously anything other than "same"
-        // (e.g. the typo "smae" or "full") silently behaved as "valid".
+        // Padding is only "valid" or "same", case-insensitive; anything else (the typo "smae",
+        // or "full") is an error rather than silently behaving as "valid". Stored in lower case,
+        // so a plain comparison is enough later on.
         private static string NormalizePadding(string padding)
         {
             string normalized = padding.Trim().ToLowerInvariant();
@@ -815,16 +798,10 @@ namespace MDNN.Layers
 
             return normalized;
         }
-        // How many zero rows/columns to add in "same" mode.
-        //
-        // Previously this was symmetric, k/2 on each side. That works for an ODD kernel but not
-        // an EVEN one: the padded size was in + 2·(k/2) = in + k, so the convolution should have
-        // produced in + 1 rows — but the loop only ran to outputShape[0] = in, so the last row
-        // and column silently disappeared (no exception, just missing data).
-        //
-        // Now the total is k-1 (exactly enough for the output to match the input size), split
-        // before/after. For odd k it is symmetric as before, for even k asymmetric — the same
-        // convention as TensorFlow/Keras/PyTorch.
+        // How many zero rows/columns to add in "same" mode. The total is k-1, exactly enough for
+        // the output to match the input size, split before/after: symmetric for an odd kernel, one
+        // more after for an even one (the convention of TensorFlow/Keras/PyTorch). A symmetric k/2
+        // on each side would pad an even kernel to in + k and give in + 1 outputs.
         private (int top, int bottom, int left, int right) SamePaddingAmounts()
         {
             int totalRows = kernelRows - 1;

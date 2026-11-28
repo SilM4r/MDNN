@@ -21,6 +21,8 @@ namespace MDNN.Layers
         /// <inheritdoc/>
         public override Tensor RawOutput => Tensor.FromVector(raw_output);
         /// <inheritdoc/>
+        /// <exception cref="InvalidOperationException">Read on a <see cref="FromTargets"/> layer whose
+        /// activation is chosen from the loss, before the model has seen targets.</exception>
         public override ActivationFunction Activation
         {
             get
@@ -118,10 +120,7 @@ namespace MDNN.Layers
 
             this.activation_func = activation ?? GeneralNeuralNetworkSettings.DefaultHiddenActivation;
 
-            // Previously the constructor also created `neuronCount` placeholder neurons with ZERO
-            // weights (the real ones were built later). The layer then looked built while it was
-            // not, and the size the user asked for could only be read from the placeholders.
-            // Now the description is NeuronCount and the neurons exist only once built.
+            // The size is kept as NeuronCount; the neurons exist only once the layer is built.
             NeuronCount = neuronCount;
             neurons = new List<Neuron>();
 
@@ -301,8 +300,8 @@ namespace MDNN.Layers
             // constructor's GLOBAL optimizer.
             var built = new List<Neuron>(NeuronCount);
 
-            // All neurons are drawn first, then the optimizers are cloned — the same order of random
-            // draws as before, so a seeded model gets bit-for-bit the same weights.
+            // The draw order (neuron by neuron, weight by weight) decides which weights a seed gives;
+            // changing it would change every seeded model.
             for (int i = 0; i < NeuronCount; i++)
             {
                 built.Add(new Neuron(inputShape[0], activation_func!, random));
@@ -393,9 +392,8 @@ namespace MDNN.Layers
 
             double[] values = input.Data;
 
-            // Previously nothing checked this: a SHORTER input was silently multiplied with only the
-            // first weights and gave a meaningless output, a LONGER one crashed with
-            // IndexOutOfRange deep in Neuron.FeedForward. Conv and MaxPool already checked it.
+            // Without this check a SHORTER input would silently be multiplied with only the first
+            // weights, and a LONGER one would crash with IndexOutOfRange deep in Neuron.FeedForward.
             if (values.Length != inputCount)
             {
                 throw new ArgumentException(
@@ -468,13 +466,10 @@ namespace MDNN.Layers
                 return;
             }
 
-            // Softmax normalizes over the WHOLE layer, so even a dropped neuron affects the
-            // other outputs and its weight gradient is not zero — skipping it in backward
-            // (as with other activations) would give a wrong gradient. And with the softmax + CE
-            // fusion the loss would see an output with some probabilities missing. Dropout on
-            // softmax makes no sense anyway (it drops the prediction), hence an error rather than
-            // silent nonsense. Global dropout never reaches a softmax layer (EffectiveDropout);
-            // only an explicitly set rate gets here.
+            // Softmax normalizes over the WHOLE layer: a dropped neuron still affects the other
+            // outputs, so skipping it in backward would give a wrong gradient, and the fused loss
+            // would see missing probabilities. Hence an error, not silent nonsense. Only an
+            // explicitly set rate gets here — global dropout skips softmax (EffectiveDropout).
             if (activation_func!.AppliesToLayer)
             {
                 throw new NotSupportedException(
@@ -522,10 +517,8 @@ namespace MDNN.Layers
         public override Tensor Backward(Tensor gradOutput, bool preActivation = false,
                                         bool computeInputGradient = true)
         {
-            // Copied ONLY when something will be overwritten. The only mutation of `grad` is
-            // the dropout-mask multiplication below; without dropout the array is only read, so
-            // a defensive copy would be an extra allocation per layer per sample — which adds up
-            // over hundreds of thousands of training steps.
+            // Copied ONLY for dropout, the one place that writes into `grad`; otherwise the array is
+            // only read, and a copy would be an extra allocation per layer per sample.
             double[] grad = dropoutMask != null
                 ? (double[])gradOutput.Data.Clone()
                 : gradOutput.Data;

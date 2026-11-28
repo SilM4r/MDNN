@@ -13,6 +13,10 @@ namespace MDNN.Layers
     /// input yet. <see cref="Build"/> turns it into a BUILT layer for a concrete input shape:
     /// buffers are allocated and the parameters randomly initialized. Inside a model the
     /// <see cref="LayerManager"/> does this on the first pass, when the shape of the data is known.
+    /// A custom layer implements the abstract members — chiefly <see cref="ComputeOutputShape"/>,
+    /// <see cref="BuildCore"/>, <see cref="FeedForward"/>, <see cref="Backward"/> and
+    /// <see cref="UpdateParams"/> — and overrides <see cref="CloneUnbuilt"/> if it is to be copied.
+    /// It cannot be used with parallel training (<c>Train.Workers &gt; 1</c>).
     /// </remarks>
     public abstract class Layer
     {
@@ -25,9 +29,9 @@ namespace MDNN.Layers
         /// True if this is the last layer of the model. LayerManager keeps it up to date on every chain change.
         /// </summary>
         /// <remarks>
-        /// Currently needed for one thing only: GLOBAL dropout must NOT be applied to the output
-        /// layer — dropping network outputs is not regularization, it corrupts the prediction.
-        /// Dropout set explicitly on a specific layer overrides this rule (it is a deliberate choice).
+        /// GLOBAL dropout is not applied to the output layer — dropping network outputs is not
+        /// regularization, it corrupts the prediction. Dropout set explicitly on a layer overrides
+        /// this rule (it is a deliberate choice).
         /// </remarks>
         public bool IsOutputLayer { get; internal set; }
 
@@ -50,10 +54,8 @@ namespace MDNN.Layers
         /// <summary>Shape of the layer output; <c>null</c> until the layer is built.</summary>
         public int[]? OutputShape => outputShape;
 
-        // Previously every layer kept its own shape fields with {0} meaning "not known yet", and
-        // that sentinel was checked in ten places, each a little differently (<= 0, == 0,
-        // Length == 0, Any(d <= 0)). Now the shapes live here, null means "not built" and only
-        // Build/Invalidate change them.
+        // The shapes live only here: null means "not built", and only Build, MarkBuiltFromFile and
+        // Invalidate change them, so no layer keeps its own "not known yet" sentinel.
         private int[]? inputShape;
         private int[]? outputShape;
 
@@ -87,8 +89,8 @@ namespace MDNN.Layers
         {
             ArgumentNullException.ThrowIfNull(inputShape);
 
-            // Checked here, not only in LayerManager: a standalone Build([0]) used to give a "built"
-            // Dense with zero weights per neuron.
+            // Checked here too, not only in LayerManager: a standalone Build([0]) would otherwise
+            // give a "built" Dense with zero weights per neuron.
             RequirePositiveShape(inputShape);
 
             int[] normalized = NormalizeInputShape(inputShape);
@@ -131,7 +133,8 @@ namespace MDNN.Layers
         /// models (e.g. candidates of an architecture search), give each model its own copies:
         /// <c>layers.Select(layer => layer.CloneUnbuilt())</c>. The activation instance is shared — an
         /// activation holds no state. To copy a whole model with its weights, use <see cref="NeuralNetwork.Clone"/>.
-        /// A custom layer supports this when it overrides the method.
+        /// A custom layer supports this by overriding the method to return a new instance constructed
+        /// with the same arguments (not built); <see cref="NeuralNetwork.Clone"/> needs it for an unbuilt layer.
         /// </remarks>
         /// <exception cref="NotSupportedException">A custom layer that does not override this method.</exception>
         public virtual Layer CloneUnbuilt()
@@ -145,6 +148,10 @@ namespace MDNN.Layers
         /// Converts an incoming shape to the form the layer works with. The default keeps it as it
         /// is; Dense flattens it, Conv and MaxPool turn it into <c>[height, width, channels]</c>.
         /// </summary>
+        /// <remarks>
+        /// Also called to plan the chain and to check incoming samples, so it must not change the
+        /// layer. Return a new array: the layer keeps the result as its <see cref="InputShape"/>.
+        /// </remarks>
         protected virtual int[] NormalizeInputShape(int[] inputShape) => (int[])inputShape.Clone();
 
         /// <summary>
@@ -152,20 +159,34 @@ namespace MDNN.Layers
         /// layer cannot take such an input. Must not change the layer — the model calls it to plan
         /// the whole chain before building any of it.
         /// </summary>
+        /// <remarks>
+        /// For an input the layer cannot take, throw an <see cref="ArgumentException"/> whose message
+        /// names the shape; it reaches the user before anything is built.
+        /// </remarks>
+        /// <param name="inputShape">Input shape as returned by <see cref="NormalizeInputShape"/>.</param>
+        /// <returns>Shape of one output sample; the next layer receives it as its input shape.</returns>
         protected abstract int[] ComputeOutputShape(int[] inputShape);
 
         /// <summary>
         /// Allocates the buffers and creates the randomly initialized parameters for
         /// <paramref name="inputShape"/> (already normalized and validated by <see cref="ComputeOutputShape"/>).
+        /// Called by <see cref="Build"/>; <see cref="IsBuilt"/> becomes true only after it returns.
         /// </summary>
+        /// <remarks>
+        /// If it throws, <see cref="IsBuilt"/> stays false, so leave no half-built state behind:
+        /// build into locals and assign the fields at the end. Draw all random values from
+        /// <paramref name="random"/>, so a seeded model is reproducible.
+        /// </remarks>
         /// <param name="inputShape">Normalized input shape.</param>
-        /// <param name="random">Random source for the initialization.</param>
-        /// <param name="optimizerPrototype">Optimizer whose fresh clone the parameters get.</param>
+        /// <param name="random">Random source for the initialization (the model's generator; the
+        /// global one for a standalone layer).</param>
+        /// <param name="optimizerPrototype">The model's optimizer. Give the parameters their own
+        /// <c>CreateFresh()</c> copy, never the prototype itself — the optimizer state is per parameter.</param>
         protected abstract void BuildCore(int[] inputShape, Random random, Optimizer optimizerPrototype);
 
         /// <summary>
-        /// Called when the layer goes back to being a description (its input shape changed).
-        /// Release the parameters and buffers here.
+        /// Called when the layer goes back to being a description (its input shape changed, or a
+        /// rebuild was requested). Release the parameters and buffers here.
         /// </summary>
         protected virtual void OnInvalidated() { }
 
@@ -219,11 +240,10 @@ namespace MDNN.Layers
 
         // ---------------------------------------------------------------- loading into an existing layer
         //
-        // Restoring a snapshot (the best model at the end of TrainLoop) or LoadWeightsInPlace used to
-        // build NEW layer objects from the file. A reference the user held to a layer then pointed
-        // outside the model, and a layer with a custom activation could not be rebuilt at all — the
-        // file only has its name. When the saved layer matches this one, the parameters are copied
-        // into it instead.
+        // Restoring a snapshot (the best model at the end of TrainLoop) or LoadWeightsInPlace copies
+        // the parameters into the existing layer when the saved one matches it, instead of creating
+        // new layer objects: a reference the user holds to a layer stays inside the model, and a
+        // custom activation (the file has only its name) needs no re-creating.
 
         // Does the saved layer have exactly this layer's architecture? Must not change anything.
         internal virtual bool CanImport(BaseExportLayer saved) => false;
@@ -234,39 +254,40 @@ namespace MDNN.Layers
         //                    optimizer state into fresh optimizer instances); changes nothing
         //   the returned action — only copies the prepared values into the layer; cannot fail
         //
-        // The model prepares ALL layers first and only then runs the actions. Previously a broken
-        // optimizer state in the third layer threw after the first two already had the file's weights.
+        // The model prepares ALL layers first and only then runs the actions, so a broken optimizer
+        // state in the third layer throws before the first two get the file's weights.
         internal virtual Action PrepareImport(BaseExportLayer saved, Optimizer optimizerPrototype)
         {
             throw new NotSupportedException($"Layer {GetType().Name} cannot load parameters.");
         }
 
-        // ---------------------------------------------------------------- convention B
-        //
+        // ---------------------------------------------------------------- backward pass
+
         /// <summary>
         /// The single entry point of the backward pass: takes ∂L/∂output of this layer, accumulates
         /// the gradients of its OWN parameters and returns ∂L/∂input (∂L/∂output of the layer below).
         /// </summary>
         /// <remarks>
         /// <para>
-        /// The layer propagates the gradient through ITS OWN weights and does not need to know about
-        /// its neighbour. Previously the backward pass was split across several methods with an
-        /// off-by-one: Conv and MaxPool had their own "next layer is Dense" branches and hidden state
-        /// (Conv.dOutput, RNN.gImm) existed only because of that split; this method removed both.
+        /// Called once per sample, right after <see cref="FeedForward"/> of the same sample, so the
+        /// layer may use the values it stored there. It works only with its own weights and needs no
+        /// knowledge of its neighbours. The gradients are summed over the batch and applied by
+        /// <see cref="UpdateParams"/>; the returned tensor has the size of <see cref="InputShape"/>.
         /// </para>
         /// <para>
         /// <paramref name="preActivation"/>: gradOutput ALREADY IS ∂L/∂z, so the activation derivative is
         /// skipped. The only case is the fused softmax+CrossEntropy, where the loss returns <c>s − t</c>
         /// directly: softmax logically belongs to the loss there, not to the layer (just as PyTorch's
-        /// CrossEntropyLoss contains log-softmax). This keeps a single entry point instead of two.
+        /// CrossEntropyLoss contains log-softmax). A layer without a layer-wide activation may throw
+        /// <see cref="NotSupportedException"/> for it.
         /// </para>
         /// <para>
         /// <paramref name="computeInputGradient"/> = false means "nobody needs ∂L/∂input, do not compute it".
-        /// This applies to the FIRST layer of the model: there is nothing below it, so its input gradient
-        /// would be thrown away. For Conv that is a full correlation over the whole image — the most
-        /// expensive backward operation. Analogous to <c>needs_input_grad</c> in PyTorch.
-        /// The default is true, which is always correct; only a caller that KNOWS it will not use the
-        /// return value may turn it off. With false an EMPTY tensor is returned, not a meaningless one.
+        /// The model passes it for its FIRST layer, which has nothing below it. For Conv that saves a full
+        /// correlation over the whole image — the most expensive backward operation (cf.
+        /// <c>needs_input_grad</c> in PyTorch). The default true is always correct. With false, return
+        /// <see cref="Tensor.Empty"/>, not zeros: a caller that uses it by mistake then fails on the
+        /// length instead of getting a silently wrong result.
         /// </para>
         /// </remarks>
         /// <param name="gradOutput">∂L/∂output of this layer.</param>

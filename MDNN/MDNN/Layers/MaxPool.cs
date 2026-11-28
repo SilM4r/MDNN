@@ -12,9 +12,7 @@ namespace MDNN.Layers
         public override string Name => "MaxPool";
 
         /// <summary>Snapshot of the last output with shape <c>[h,w,channels]</c>, as returned by FeedForward.</summary>
-        // Previously `new Tensor(output)` over the jagged array gave Shape [outH] instead of
-        // [h,w,channels] (a jagged array has Rank 1) and pointed into the working array,
-        // which is overwritten by the next pass.
+        // FromJagged3D with the explicit shape — see Conv.Output.
         public override Tensor? Output
         {
             get
@@ -83,7 +81,8 @@ namespace MDNN.Layers
         /// <inheritdoc/>
         protected override int[] ComputeOutputShape(int[] inputShape)
         {
-            // Output dimensions for valid pooling (no padding)
+            // Valid pooling: leftover rows/columns are dropped. C# division truncates toward zero,
+            // so a window larger than the input still gives one output over the part that fits.
             int outHeight = (inputShape[0] - poolSize) / poolSize + 1;
             int outWidth = (inputShape[1] - poolSize) / poolSize + 1;
 
@@ -143,7 +142,7 @@ namespace MDNN.Layers
             return () => AllocateBuffers(InputShape!, OutputShape!);   // the same state as a freshly loaded layer
         }
 
-        // ---------------------------------------------------------------- convention B
+        // ---------------------------------------------------------------- backward pass
 
         /// <inheritdoc/>
         public override Tensor Backward(Tensor gradOutput, bool preActivation = false,
@@ -158,9 +157,6 @@ namespace MDNN.Layers
                 throw new InvalidOperationException(
                     "MaxPool: backward before forward — the positions of the maxima do not exist yet.");
 
-            // The gradient arrives element-wise, with no reaching into the neighbour's weights.
-            // Previously MaxPool needed its own "next layer is Dense" branch; now Dense computes
-            // its ∂L/∂input itself and passes it here ready-made.
             double[] upstream = gradOutput.Data;
 
             int outHeight = output.Length;
@@ -207,12 +203,9 @@ namespace MDNN.Layers
         /// <inheritdoc/>
         public override Tensor FeedForward(Tensor input)
         {
-            // Same guard as in Conv: the shape must match the built one (it also says when the
-            // layer is not built at all). Previously a smaller input overwrote only a corner of the
-            // buffer and the rest kept the previous sample — MaxPool then returned the previous
-            // image's maximum from a window of zeros. Rank ≥ 4 used to fail with a
-            // NotSupportedException() without any message.
-            // The shape is local to this method; the caller's tensor stays untouched — see Conv.FeedForward.
+            // Same guard as in Conv: the shape must match the built one (it also reports an unbuilt
+            // layer), otherwise a smaller input would leave the previous sample in the rest of the
+            // buffer. The shape is local; the caller's tensor stays untouched — see Conv.FeedForward.
             int[] shape = SpatialShape.RequireBuiltShape(input.Shape, InputShape ?? Array.Empty<int>(), Name);
 
             double[][][] inputs = this.inputs!;
@@ -241,7 +234,6 @@ namespace MDNN.Layers
             int outHeight = OutputShape![0];
             int outWidth = OutputShape[1];
 
-            // For each channel and each pooling region, find the maximum value
             for (int c = 0; c < channels; c++)
             {
                 for (int i = 0; i < outHeight; i++)
@@ -251,13 +243,13 @@ namespace MDNN.Layers
                         double maxVal = double.NegativeInfinity;
                         int maxRow = -1;
                         int maxCol = -1;
-                        // Iterate over the pooling window
                         for (int m = 0; m < poolSize; m++)
                         {
                             for (int n = 0; n < poolSize; n++)
                             {
                                 int curRow = i * poolSize + m;
                                 int curCol = j * poolSize + n;
+                                // Only a window larger than the input reaches past its edge (see ComputeOutputShape).
                                 if (curRow < inputHeight && curCol < inputWidth)
                                 {
                                     double val = inputs[curRow][curCol][c];
