@@ -55,8 +55,8 @@
             cachedT1 = cachedT2 = -1;   // bias correction is recomputed for the loaded t
         }
 
-        // Exact size, no spare room: excess capacity (previously doubling, 785 → 1024 per neuron)
-        // cost ~3 % in every UpdateParams due to the larger memory footprint.
+        // Exact size, no spare room: doubling the capacity (785 → 1024 per neuron) measured ~3 % slower
+        // UpdateParams due to the larger memory footprint.
         /// <inheritdoc/>
         public override void EnsureCapacity(int parameterCount)
         {
@@ -81,14 +81,11 @@
             return w - learningRate * mHat / (Math.Sqrt(vHat) + 1e-8);
         }
 
-        // Bias correction 1 − β^t. Previously computed via Math.Pow TWICE PER WEIGHT, which was about
-        // a third of UpdateParams time. All weights of one neuron share the same t (Update is called
-        // for them in one loop), so remembering the last t and its value is enough — Math.Pow then
-        // runs once per neuron and step.
-        //
-        // The value is exactly the same, just not recomputed. Hence not a running product of β^t:
-        // cheaper still, but it would shift rounding and results would differ in the last digits
-        // from before (and from PyTorch).
+        // Bias correction 1 − β^t. Two Math.Pow calls per weight measured about a third of UpdateParams
+        // time. All weights of one neuron share the same t (Update is called for them in one loop), so
+        // caching the last t and its value makes Math.Pow run once per neuron and step.
+        // Not a running product of β^t: cheaper still, but it shifts rounding, so results would differ
+        // in the last digits (also from PyTorch).
         private int cachedT1 = -1, cachedT2 = -1;
         private double correction1, correction2;
 

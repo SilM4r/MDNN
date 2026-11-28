@@ -21,8 +21,8 @@ namespace MDNN.Activations
         /// <inheritdoc/>
         public override double Derivative(double value)
         {
-            // Math.Pow is a general power function (branching + internal log/exp); squaring needs
-            // just one multiplication. This runs for every neuron in every backward pass.
+            // tanh'(x) = 1 − tanh²(x). Squared by multiplication, not Math.Pow (a general power with
+            // internal log/exp): this runs for every neuron in every backward pass.
             double s = Apply(value);
             return 1 - s * s;
         }

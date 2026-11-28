@@ -1,8 +1,14 @@
 ﻿namespace MDNN.Losses
 {
     /// <summary>
-    /// Base class for loss functions. Also accumulates the loss over iterations for reporting.
+    /// Base class for loss functions. Also accumulates the loss over samples for reporting.
     /// </summary>
+    /// <remarks>
+    /// A custom loss overrides <see cref="Name"/>, <see cref="LossFunction"/> and
+    /// <see cref="DerivativeOfLossFunction"/>. Parallel training gives each replica a shallow copy, so
+    /// any fields of a custom loss are shared between threads and must not change during training.
+    /// On load it is restored by <see cref="Name"/>: pass an instance to <c>NeuralNetwork.LoadModel(path, loss: ...)</c>.
+    /// </remarks>
     public abstract class Loss
     {
         /// <summary>
@@ -16,7 +22,8 @@
         private double totalLossSum = 0;
         private double[]? losses;
         /// <summary>
-        /// Name used in the model file; built-in losses are reconstructed from it on load.
+        /// Name stored in the model file. Built-in losses are recreated from it on load; a custom one
+        /// must match the name of the instance passed to <c>LoadModel</c>.
         /// </summary>
         public abstract string Name { get; }
 
@@ -26,18 +33,21 @@
         public abstract double LossFunction(double output, double target);
 
         /// <summary>
-        /// Derivative of the loss with respect to the output value.
+        /// Derivative of the loss with respect to the output value (∂L/∂output); the output layer then
+        /// applies its activation derivative. With <see cref="RequiresSoftmax"/> it is ∂L/∂logit instead.
         /// </summary>
         public abstract double DerivativeOfLossFunction(double output, double target);
 
         /// <summary>
         /// True if <see cref="DerivativeOfLossFunction"/> already returns the fused gradient dL/dz for a
         /// softmax output (i.e. s − t); backprop then skips the multiplication by the softmax derivative.
+        /// The output layer must then have a layer-wide activation such as Softmax, otherwise backprop throws.
         /// </summary>
         public virtual bool RequiresSoftmax => false;
 
         /// <summary>
-        /// Computes the loss for one sample, stores it in <see cref="Losses"/> and adds it to the running total.
+        /// Computes the loss for one sample, stores it per output in <see cref="Losses"/> and adds its sum
+        /// to the running total.
         /// </summary>
         public void CalculateLoss(double[] outputs, double[] targets)
         {
@@ -74,7 +84,8 @@
         }
 
         /// <summary>
-        /// Returns the average loss per iteration since the last reset, then resets the running total.
+        /// Returns the average loss per sample (per <see cref="CalculateLoss"/> call) since the last reset,
+        /// then resets the running total. Returns 0 if there were none.
         /// </summary>
         public double GetResetAverageLossPerIteration()
         {
@@ -91,7 +102,8 @@
         }
 
         /// <summary>
-        /// Returns the average loss per iteration since the last reset (0 if there were none).
+        /// Returns the average loss per sample (per <see cref="CalculateLoss"/> call) since the last reset
+        /// (0 if there were none), without resetting it.
         /// </summary>
         public double GetAverageLossPerIteration()
         {  
@@ -113,8 +125,8 @@
         }
 
         // Replica for parallel training: the same function, its own (empty) accumulators.
-        // Apart from the accumulators a loss is stateless, so a shallow copy suffices and works
-        // for custom loss functions too — unlike constructing by name.
+        // Apart from the accumulators a loss is stateless, so a shallow copy suffices and, unlike
+        // constructing by name, works for custom losses too.
         internal Loss CreateReplica()
         {
             Loss replica = (Loss)MemberwiseClone();
@@ -167,9 +179,8 @@
             return FromName(savedName);
         }
 
-        // Loss by the name stored in the model file. Previously an unknown name silently fell back to
-        // MSE: a model with a custom loss loaded without error and continued training with a completely
-        // different objective. Same bug as with the optimizer, just without an exception. Now it throws.
+        // Loss by the name stored in the model file. An unknown name throws rather than falling back to
+        // MSE: a model with a custom loss would load and silently continue training on a different objective.
         internal static Loss FromName(string? name)
         {
             switch (name)

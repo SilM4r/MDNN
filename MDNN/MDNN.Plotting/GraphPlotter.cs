@@ -20,11 +20,13 @@ namespace MDNN
         }
 
         /// <summary>
-        /// Saves a train/validation loss chart to <c>loss.png</c> (800×600) in the current directory.
+        /// Saves a train/validation loss chart to <c>loss.png</c> (800×600) in the current directory,
+        /// overwriting an existing file.
         /// </summary>
         /// <param name="epochs">Epoch numbers (x axis).</param>
         /// <param name="trainLoss">Training loss per epoch.</param>
         /// <param name="validLoss">Validation loss per epoch.</param>
+        /// <exception cref="ArgumentException">The three arrays differ in length.</exception>
         public static void SaveLossChart(int[] epochs, double[] trainLoss, double[] validLoss)
         {
             if (trainLoss.Length != epochs.Length || validLoss.Length != epochs.Length)

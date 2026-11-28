@@ -3,20 +3,29 @@
 namespace MDNN.Activations
 {
     /// <summary>
-    /// Base class for activation functions.
+    /// Base class for activation functions. For a custom activation derive from
+    /// <see cref="ElementwiseActivationFunction"/> (applied to each value) or
+    /// <see cref="LayerActivationFunction"/> (applied to the whole layer output) rather than from this class.
     /// </summary>
+    /// <remarks>
+    /// One instance is shared by all neurons of a layer and by the replicas of parallel training,
+    /// so an activation must hold no mutable state. A custom activation is restored on load by its
+    /// <see cref="Name"/>: pass an instance to <c>NeuralNetwork.LoadModel(path, activations: [...])</c>.
+    /// </remarks>
     public abstract class ActivationFunction
     {
         /// <summary>
-        /// Name used in the model file; built-in activations are reconstructed from it on load.
+        /// Name stored in the model file. Built-in activations are recreated from it on load; a custom
+        /// one is matched against the instances passed to <c>LoadModel</c>, so the name must be unique.
         /// </summary>
         public abstract string Name { get; }
         /// <summary>
-        /// Applies the activation to a single value.
+        /// Applies the activation to a single pre-activation value.
         /// </summary>
         public abstract double Apply(double value);
         /// <summary>
-        /// Derivative of the activation at <paramref name="value"/> (the pre-activation input).
+        /// Derivative of the activation at <paramref name="value"/>, the pre-activation input
+        /// (not the output of <see cref="Apply"/>).
         /// </summary>
         public abstract double Derivative(double value);
         /// <summary>
@@ -24,19 +33,14 @@ namespace MDNN.Activations
         /// </summary>
         public abstract bool AppliesToLayer { get; }
 
-        // Activation by the name stored in the model file.
+        // Activation by the name stored in the model file. An unknown name is an error, not a fallback
+        // to Linear: the model would load and silently predict with a different function than it was
+        // trained with. A full type name ("MDNN.Activations.ReLU", as older files store a Conv layer's
+        // activation) is shortened to the class name.
         //
-        // Previously anything unknown silently fell back to `default: return new Linear()`. A custom
-        // activation thus became linear after loading, and so did old files with a Conv layer, which
-        // saved the name via ToString(), i.e. the full type name "MDNN.Activations.ReLU". The model
-        // loaded without error and predicted with a different function than it was trained with.
-        //
-        // Now the full type name is shortened to the class name (so old Conv files load CORRECTLY,
-        // not as linear) and an unknown name is an error, not Linear.
-        //
-        // `custom` = instances the caller passed (LoadModel(…, activations: […])); they are looked up
-        // first, by their Name, so a custom activation loads and can also stand in for a built-in one.
-        // The instance itself is used, by every layer that has that name — an activation holds no state.
+        // `custom` = instances passed to LoadModel(…, activations: […]), looked up first by Name, so a
+        // custom activation can also stand in for a built-in one. The instance itself is shared by every
+        // layer with that name — an activation holds no state.
         internal static ActivationFunction FromName(string? savedName, IReadOnlyList<ActivationFunction>? custom = null)
         {
             if (string.IsNullOrEmpty(savedName))
@@ -53,8 +57,8 @@ namespace MDNN.Activations
 
             if (custom != null)
             {
-                // the exact name first: with "Swish" and "MyLib.Swish" in the list, a layer saved as
-                // "MyLib.Swish" gets that one whatever the order; the short name is for old Conv files
+                // The exact name first: with "Swish" and "MyLib.Swish" in the list, a layer saved as
+                // "MyLib.Swish" gets that one whatever the order; the short name is for older Conv files.
                 foreach (ActivationFunction activation in custom)
                 {
                     if (activation.Name == savedName) return activation;
@@ -77,7 +81,7 @@ namespace MDNN.Activations
                 case "relu":
                     return new ReLU();
                 case "leakyrelu":
-                case "leak_relu":   // name used by files saved before the rename to LeakyReLU
+                case "leak_relu":   // the name older model files store for LeakyReLU
                     return new LeakyReLU();
                 case "softmax":
                     return new Softmax();
