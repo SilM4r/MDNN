@@ -18,7 +18,7 @@
     <RepositoryUrl>https://github.com/SilM4r/MDNN</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>neural-network;deep-learning;machine-learning;cnn;rnn</PackageTags>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <!-- XML docs ship with the package so IntelliSense shows them; a public member without
          docs is a build warning. Symbols go to a separate .snupkg. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -27,7 +27,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <!-- a short README for nuget.org; the full documentation is README.md on GitHub -->
+    <None Include="..\..\NUGET_README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
