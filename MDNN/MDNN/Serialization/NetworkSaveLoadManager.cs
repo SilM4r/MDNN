@@ -58,30 +58,63 @@ namespace MDNN.Serialization
             Optimizer = new ExportOptimizer(model.Optimizer);
             Layers = new List<BaseExportLayer>();
 
+            // A layer that is not built yet has no weights. Previously it was saved with placeholder
+            // neurons with zero weights; now the file would have an empty layer that cannot be loaded.
+            for (int i = 0; i < model.Layers.Layers.Count; i++)
+            {
+                Layer layer = model.Layers.Layers[i];
+                if (layer is Dense { SizeFromTargets: true, NeuronCount: 0 })
+                {
+                    // SetInputShape does not help here — the size of this layer comes from the targets
+                    throw new InvalidOperationException(
+                        "The output layer takes its size from the targets and the model has not seen any yet, so it " +
+                        "has no weights to save. Train the model first (Fit, TrainLoop), or give it an output layer " +
+                        "of a fixed size: model.Layers.ReplaceOutput(new Dense(n, …)).");
+                }
+
+                if (!layer.IsBuilt)
+                {
+                    throw new InvalidOperationException(
+                        $"Layer {i + 1} ({layer.Name}) is not built yet, so it has no weights to save. " +
+                        "Run a sample through the model, or build it with model.Layers.SetInputShape(new int[] { … }).");
+                }
+            }
+
             foreach (Layer layer in model.Layers.Layers)
             {
-                if (layer is Dense)
-                {
-                    Layers.Add(new ExportDenseLayer((Dense)layer, includeOptimizerState));
-                }
-                else if (layer is RNN)
-                {
-                    Layers.Add(new ExportRnnLayer((RNN)layer, includeOptimizerState));
-                }
-                else if (layer is Conv)
-                {
-                    Layers.Add(new ExportCNNLayer((Conv)layer, includeOptimizerState));
-                }
-                else if (layer is MaxPool)
-                {
-                    Layers.Add(new ExportMaxPoolLayer((MaxPool)layer));
-                }
-                else
-                {
-                    throw new NotSupportedException($"Saving of layer type '{layer.GetType().Name}' is not supported yet — only Dense, RNN, Conv and MaxPool can be saved.");
-                }
-                    
+                Layers.Add(ExportLayer(layer, includeOptimizerState));
             }
+        }
+
+        // The saved form of one built layer. It REFERENCES the layer's weight arrays — fine for
+        // writing a file; for an independent copy use CopyOf.
+        private static BaseExportLayer ExportLayer(Layer layer, bool includeOptimizerState)
+        {
+            return layer switch
+            {
+                Dense dense => new ExportDenseLayer(dense, includeOptimizerState),
+                RNN rnn => new ExportRnnLayer(rnn, includeOptimizerState),
+                Conv conv => new ExportCNNLayer(conv, includeOptimizerState),
+                MaxPool pool => new ExportMaxPoolLayer(pool),
+                _ => throw new NotSupportedException(
+                    $"Saving of layer type '{layer.GetType().Name}' is not supported yet — only Dense, RNN, Conv and MaxPool can be saved.")
+            };
+        }
+
+        // The saved form of a built layer that shares nothing with the layer (NeuralNetwork.Clone): it
+        // goes through the same JSON as a file, so the copy is exactly what saving and loading give —
+        // doubles round-trip exactly — and is validated the same way when the copy is built from it.
+        // Unlike a file it takes NaN and ±Infinity: a diverged model (a candidate of a search that
+        // blew up) can still be copied, e.g. to be inspected.
+        internal static BaseExportLayer CopyOf(Layer layer)
+        {
+            JsonSerializerOptions options = new JsonSerializerOptions
+            {
+                Converters = { new LayerConverter() },
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            };
+            string json = JsonSerializer.Serialize(ExportLayer(layer, includeOptimizerState: true), options);
+            return JsonSerializer.Deserialize<BaseExportLayer>(json, options)!;
         }
 
         [JsonConstructor]

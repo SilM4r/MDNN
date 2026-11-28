@@ -90,14 +90,47 @@ Kompletní spustitelné příklady pro každý typ úlohy — klasifikace, regre
 Model se vytváří přes třídu `NeuralNetwork`, která je centrálním objektem pro práci se sítí:
 
 ```csharp
+// výstupní vrstva se vytvoří z dat; skryté vrstvy se přidají potom
+NeuralNetwork model = new NeuralNetwork(optimizer, loss, seed: 42);
+
+// skryté vrstvy v konstruktoru; výstupní z dat, nebo zadaná
+NeuralNetwork model = new NeuralNetwork([new Dense(64, new ReLU())], optimizer, loss, seed: 42);
+NeuralNetwork model = new NeuralNetwork([new Dense(64, new ReLU())], optimizer, loss, seed: 42,
+                                        outputLayer: new Dense(10, new Softmax()));
+
+// zadaná výstupní vrstva, skryté se přidají potom
 NeuralNetwork model = new NeuralNetwork(outputLayer, optimizer, loss);
+
+// všechny vrstvy v jednom seznamu — poslední je výstupní
+NeuralNetwork model = NeuralNetwork.WithAllLayers(
+    [new Dense(64, new ReLU()), new Dense(10, new Softmax())], optimizer, loss, seed: 42);
 ```
 
-Parametry konstruktoru:
+Seznam v konstruktoru obsahuje jen skryté vrstvy; pro všechny vrstvy včetně výstupní v jednom
+seznamu je `NeuralNetwork.WithAllLayers` (stejný model jako konstruktor s `outputLayer:`). Pro
+existující model je obdobou `model.Layers.ReplaceAll([...])`.
 
-- `outputLayer` (povinný) – objekt `Layer` představující výstupní vrstvu.
-- `optimizer` (volitelný) – objekt `Optimizer`. Výchozí hodnota je `SGD(0.0001)`.
-- `loss` (volitelný) – ztrátová funkce. Výchozí hodnota je `MSE()`.
+Parametry konstruktoru (všechny volitelné):
+
+- `hiddenLayers` – skryté vrstvy v pořadí od vstupu k výstupu. Seznam obsahuje jen skryté vrstvy, ať je výstupní zadaná, nebo ne.
+- `outputLayer` – výstupní vrstva. Když není zadaná, model ji vytvoří z dat (viz [Výstupní vrstva z dat](#výstupní-vrstva-z-dat)).
+- `optimizer` – objekt `Optimizer`. Výchozí hodnota je `SGD(0.0001)`.
+- `loss` – ztrátová funkce. Výchozí hodnota je `MSE()`.
+- `seed` – reprodukovatelnost modelu (viz [Reprodukovatelnost](#reprodukovatelnost)).
+
+### Výstupní vrstva z dat
+
+Vstup vlastní vrstvu nepotřebuje — první vrstva se přizpůsobí tvaru dat — a výstup se může datům
+přizpůsobit stejně. Model vytvořený bez výstupní vrstvy dostane `Dense.FromTargets()`: obyčejný
+`Dense`, jehož **počet neuronů je velikost jednoho cíle** (cíle `[n, 10]` → 10 neuronů) a jehož
+**aktivace vyplývá z loss** — `CrossEntropy` → `Softmax`, `MSE` → `Linear`. U vlastní loss aktivaci
+odvodit nejde, je potřeba ji zadat: `Dense.FromTargets(new Sigmoid())`, nebo později přes
+`model.Layers.Output.Activation`.
+
+- Velikost je známá, jakmile model uvidí cíle (`Fit`, `TrainLoop`, `Evaluate`); do té doby model neumí predikovat.
+- Cíle jiné velikosti na natrénovaném modelu jsou chyba, stejně jako jiný vstup; po `RebuildIncompatible()` se výstupní vrstva postaví pro novou velikost a skryté si nechají váhy.
+- Návrat k automatickému výstupu po zadání pevného: `model.Layers.ReplaceOutput(Dense.FromTargets())`.
+- Pro výstupní `Conv` nebo `RNN` zadejte výstupní vrstvu sami.
 
 Podporované optimizéry: `SGD(learningRate)`, `Adam(learningRate, beta1, beta2)`, `Momentum(learningRate, momentum)`.
 Podporované ztrátové funkce: `MSE`, `CrossEntropy`.
@@ -108,7 +141,7 @@ Gradient se průměruje přes vzorky minibatche, ne přes výstupy jednoho vzork
 
 Každý model vlastní svou konfiguraci, takže v jednom procesu může existovat více nezávislých modelů.
 
-Vlastní optimizér nebo ztrátovou funkci lze vytvořit zděděním odpovídající bázové třídy (například `Optimizer` nebo `Loss`) a implementací jejích abstraktních členů. `CreateFresh()` vlastního optimizéru musí vrátit novou instanci se stejnými hyperparametry a prázdným stavem — každý neuron dostane vlastní kopii. Má-li jeho stav přežít uložení a načtení, přepište i `ExportState()` a `ImportState()`; bez nich se načte s prázdným stavem. Načítání podle jména postaví jen vestavěné optimizéry a loss — pro vlastní předejte instanci: `NeuralNetwork.LoadModel(cesta, optimizer: new MujOptimizer(…), loss: new MujLoss())`. Vlastní aktivaci zatím načíst nejde. V obou případech to skončí výjimkou `ArgumentException`, místo aby se tiše dosadila jiná funkce.
+Vlastní optimizér nebo ztrátovou funkci lze vytvořit zděděním odpovídající bázové třídy (například `Optimizer` nebo `Loss`) a implementací jejích abstraktních členů. `CreateFresh()` vlastního optimizéru musí vrátit novou instanci se stejnými hyperparametry a prázdným stavem — každý neuron dostane vlastní kopii. Má-li jeho stav přežít uložení a načtení, přepište i `ExportState()` a `ImportState()`; bez nich se načte s prázdným stavem. Načítání podle jména postaví jen vestavěné optimizéry a loss — pro vlastní předejte instanci: `NeuralNetwork.LoadModel(cesta, optimizer: new MujOptimizer(…), loss: new MujLoss())`. Vlastní aktivace stejně, jako seznam: `activations: [new MojeAktivace()]` — každá vrstva dostane instanci, jejíž `Name` odpovídá jménu v souboru. V obou případech to skončí výjimkou `ArgumentException`, místo aby se tiše dosadila jiná funkce.
 
 Poznámka k `CrossEntropy`: je určená pro použití s výstupní vrstvou `Softmax`. Počítá fúzovaný gradient softmax + kategorická cross-entropy (`výstup − cíl`), což je numericky stabilní forma. Použití `CrossEntropy` bez výstupní vrstvy `Softmax` vyhodí výjimku.
 
@@ -121,15 +154,73 @@ model.Layers.Add(new Dense(64, new ReLU()));    // skrytá vrstva, 64 neuronů, 
 model.Layers.Add(new Dense(32, new Sigmoid())); // skrytá vrstva, 32 neuronů, sigmoid
 ```
 
-Kromě `Add()` nabízí `Layers` také:
+Nebo modelu předejte skryté vrstvy najednou, v pořadí od vstupu k výstupu:
 
-- `Insert()` – vloží vrstvu na danou pozici
-- `RemoveAt()` – odebere vrstvu na dané pozici (poslední zbývající vrstvu odebrat nejde)
-- `SetOutputActivation()` – nastaví novou výstupní aktivační funkci
-- `Clear(outputLayer)` – odebere všechny vrstvy a nastaví novou výstupní vrstvu
+```csharp
+NeuralNetwork model = new NeuralNetwork(
+    [
+        new Dense(64, new ReLU()),
+        new Dense(32, new Sigmoid()),
+    ],
+    new Adam(0.001), new CrossEntropy(), seed: 42);   // + outputLayer: … pro pevnou výstupní vrstvu
+```
 
-`model.Layers.Layers` je seznam vrstev v pořadí, jen ke čtení; měnit ho jde jen metodami výš,
-protože ty zároveň přepojí tvary celého řetězu.
+Obojí dá stejný model — se stejným seedem bit po bitu stejné váhy — a i do modelu ze seznamu jde
+další vrstvy přidávat.
+
+API `Layers` je rozdělené na **skryté vrstvy** a **výstupní vrstvu**, takže z každého volání je
+jasné, kterou z nich mění (vstup vlastní vrstvu nepotřebuje — první vrstva se přizpůsobí tvaru
+dat):
+
+```csharp
+// skryté vrstvy — pozice počítají jen skryté vrstvy, výstupní se nikdy nedotknou
+model.Layers.Hidden                         // skryté vrstvy (Count, [i], foreach)
+model.Layers.Hidden.Add(vrstva)             // za skryté vrstvy, těsně před výstupní
+model.Layers.Hidden.Insert(pozice, vrstva)  // 0 … Hidden.Count
+model.Layers.Hidden.RemoveAt(pozice)        // jen skrytá vrstva
+model.Layers.Hidden[i] = vrstva             // vymění jednu skrytou vrstvu
+model.Layers.Hidden.Clear()                 // všechny skryté; výstupní zůstane
+model.Layers.Hidden.Replace([...])          // nové skryté vrstvy; výstupní zůstane
+
+// výstupní vrstva
+model.Layers.Output                         // výstupní vrstva
+model.Layers.ReplaceOutput(vrstva)          // jediný způsob, jak ji vyměnit
+
+// celá architektura
+model.Layers.Layers                         // všechny vrstvy v pořadí (jen ke čtení)
+model.Layers.ReplaceAll([...])              // vše najednou, poslední je výstupní
+
+model.Layers.Add(vrstva)                    // zkratka pro Hidden.Add
+```
+
+Optimizér, loss, seed i datasety zůstanou, ať vyměníte cokoli. Vrstvy, kterým se nezmění vstup,
+si nechají váhy (viz [Stavba modelu](#stavba-modelu)). Aktivace výstupní vrstvy se nastavuje
+přímo na ní: `model.Layers.Output.Activation = new Softmax();`.
+
+Stavba modelu předem a přestavba:
+
+- `SetInputShape(shape)` – postaví model hned pro daný tvar vstupu, ne až při prvním průchodu
+- `Rebuild()` – zahodí váhy všech vrstev; model se postaví znovu pro další data, ať mají jakýkoli tvar
+- `RebuildIncompatible()` – další data smějí mít jiný tvar: nové váhy dostanou jen vrstvy, na které už nesedí, ostatní si své nechají
+
+Každá instance vrstvy může být v jednom modelu na jednom místě. Vrstva drží stav jednoho
+průchodu (své výstupy, vstupy neuronů, masku dropoutu, nasčítané gradienty), takže tatáž instance
+na dvou pozicích — nebo ve dvou modelech — by ho sdílela a gradienty by tiše vycházely špatně.
+Přidat ji znovu je proto chyba; vytvořte novou vrstvu — nebo kopii existující:
+`vrstva.CloneUnbuilt()` vrátí novou vrstvu se stejným popisem (druh, velikost, aktivace)
+a bez vah. Vrstva odebraná z modelu (`Hidden.RemoveAt`, `Hidden.Clear`, `ReplaceOutput`, …) se
+od něj odpojí a jde použít jinde.
+
+```csharp
+// jedna architektura, víc modelů (např. kandidáti s různými seedy)
+Layer[] architektura = [new Dense(64, new ReLU()), new Dense(32, new ReLU())];
+var a = new NeuralNetwork(architektura.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 1);
+var b = new NeuralNetwork(architektura.Select(l => l.CloneUnbuilt()), new Adam(0.001), seed: 2);
+```
+
+Postavený model bere jen data tvaru, pro který byl postaven. Data jiného tvaru — třeba širší
+vstup — jsou chyba, ne tichá nová inicializace první vrstvy; pokud ji opravdu chcete, zavolejte
+nejdřív `Rebuild()` nebo `RebuildIncompatible()`.
 
 Podporované vrstvy:
 
@@ -140,7 +231,7 @@ Podporované vrstvy:
 
 Pokud se konstruktoru vrstvy nezadá aktivační funkce, použije se ReLU (`GeneralNeuralNetworkSettings.DefaultHiddenActivation`) — i u výstupní vrstvy, takže tam aktivaci zadejte explicitně (například `Linear` pro regresi nebo `Softmax` pro klasifikaci).
 
-Vlastní vrstvu lze vytvořit zděděním jedné z abstraktních tříd `Layer`, `NeuronLayer` nebo `ParameterlessLayer` a implementací jejích abstraktních členů.
+Vlastní vrstvu lze vytvořit zděděním jedné z abstraktních tříd `Layer`, `NeuronLayer` nebo `ParameterlessLayer` a implementací jejích abstraktních členů. Stavba je rozdělená na `ComputeOutputShape(inputShape)` — čistou funkci, která řekne, co vrstva pro daný vstup vrací (a vyhodí výjimku, když ho vzít nemůže) — a `BuildCore(inputShape, random, optimizer)`, která vytvoří parametry; `ParameterlessLayer` potřebuje jen tu první.
 
 Dostupné aktivační funkce: `Linear`, `ReLU`, `LeakyReLU`, `Sigmoid`, `Tanh`, `Softmax`.
 
@@ -208,6 +299,11 @@ regularizaci, se kterou byl trénovaný.
 Předejte konstruktoru seed a dva běhy téhož programu dají bit po bitu stejný výsledek —
 inicializace vah, pořadí vzorků, míchání datasetu i masky dropoutu čerpají z jednoho generátoru.
 
+Platí to na stejné platformě (operační systém, architektura procesoru, verze .NET). Inicializace
+vah je všude stejná, ale trénink se na jiné platformě může lišit v posledních bitech: `Math.Exp`
+a `Math.Tanh` (Softmax, Sigmoid, Tanh) počítá její matematická knihovna — Linux x64 se liší od
+macOS a Windows.
+
 ```csharp
 NeuralNetwork model = new NeuralNetwork(new Dense(3, new Softmax()), new Adam(0.01), new CrossEntropy(), seed: 42);
 
@@ -252,7 +348,7 @@ Parametry:
 - `Array targets` (povinný) – odpovídající cíle.
 - `uint epochs` (povinný) – počet trénovacích epoch.
 - `uint miniBatchSize` (volitelný, výchozí `1`) – velikost minibatche.
-- `bool isSequence` (volitelný, výchozí `false`) – nastavte na `true` pro sekvenční vstupní data (například časové řady).
+- `bool isSequence` (volitelný, výchozí `false`) – nastavte na `true` pro sekvenční vstupní data (například časové řady). Režim platí jen pro daný běh: model natrénovaný na sekvencích jde s `false` znovu trénovat na obyčejných vzorcích. Sekvence `[sekvence, krok]` (jeden příznak na krok) a vzorky `[vzorek]` dostanou poslední rozměr 1 — trénovací, validační i testovací sada stejně; vaše vlastní tenzory se nemění.
 
 Tohle přetížení je zkratka: zadaná data rozdělí podle poměrů a trénuje. Pokud už máte vlastní
 rozdělení, předejte sady explicitně a zavolejte přetížení bez dat:
@@ -312,7 +408,7 @@ Co je dobré vědět:
   32 a 2,6× při dávce 128; malá CNN 3,1× při dávce 32. Větší dávky škálují lépe — gradienty
   replik se sčítají jednou za dávku a u malých dávek je ten součet znatelný díl práce.
 - **Reprodukovatelnost:** stejný seed a stejné `Workers` dají bit po bitu stejný výsledek na
-  jakémkoli stroji. Proti `Workers = 1` se výsledek liší o zaokrouhlení, s dropoutem i
+  stejné platformě, ať vlákna doběhnou v jakémkoli pořadí (viz [Reprodukovatelnost](#reprodukovatelnost)). Proti `Workers = 1` se výsledek liší o zaokrouhlení, s dropoutem i
   vylosovanými maskami — každá replika má vlastní generátor odvozený ze seedu modelu.
 - Vlastní vrstvu zatím paralelně trénovat nejde a `RNN` jen v sekvenčním režimu
   (`isSequence: true`; mimo něj teče skrytý stav z jednoho vzorku do dalšího). Oba případy
@@ -440,6 +536,27 @@ NeuralNetwork model = NeuralNetwork.LoadModel("model", optimizer: new Adam(0.000
 Nejlepší model, který `TrainLoop()` na konci obnoví, si nese stav optimizéru z epochy, ze které
 pochází, takže se z něj dá rovnou trénovat dál.
 
+### Kopie modelu
+
+`Clone()` vrátí nezávislou kopii modelu — stejné váhy, stav optimizéru, optimizér, loss a seed.
+Trénink kopie originál nezmění:
+
+```csharp
+NeuralNetwork kandidat = nejlepsi.Clone();
+kandidat.Train.TrainLoop(vstupy, cile, 5, 32);   // nejlepsi zůstane, jak byl
+```
+
+Kopie je totéž, co by dalo `SaveAsJson` + `LoadModel`, jen bez souboru — a funguje i pro to, co
+soubor neudrží: vlastní aktivace, optimizéry a loss (kopie použije tytéž instance aktivací a nové
+instance optimizéru a loss) a model, který ještě není postavený (jeho vrstvy se zkopírují jako
+popis). Datasety a ostatní nastavení `Train` se nekopírují a rekurentní vrstvy začnou novou
+sekvenci. Vlastní vrstvu lze kopírovat, když přepíše `CloneUnbuilt()`.
+
+Se seedem začne generátor kopie znovu od seedu, stejně jako po načtení. Model se seedem, který je
+postavený jen *zčásti* — třeba `SetInputShape` postavilo skryté vrstvy a výstupní čeká na cíle —
+proto zkopírovat nejde: kopie by zbylé vrstvy losovala z týchž čísel jako ty první. Zkopírujte ho
+před stavbou, nebo až je postavený celý.
+
 ## Podpůrné nástroje
 
 ### Tensor
@@ -477,10 +594,10 @@ Každý model vlastní `NetworkContext` (`model.Context`), který drží jeho b�
 | `L2` | koeficient L2 weight decay, `0` = vypnuto |
 | `Dropout` | výchozí dropout pro skryté vrstvy, `0` = vypnuto |
 | `IsTraining` | běží trénovací průchod? Zapíná ho `Fit()` na dobu svého dopředného průchodu; právě tím se zapíná a vypíná dropout |
-| `InputShape` | tvar vstupu modelu, odvozený při prvním průchodu |
+| `InputShape` | tvar vstupu, pro který je model postavený, do postavení `null`; jen ke čtení (viz [Stavba modelu](#stavba-modelu)) |
 | `SequenceTrain` | režim sekvenčního tréninku (časové řady) |
 
-`GeneralNeuralNetworkSettings` drží jen záložní hodnoty pro celý proces, použité tam, kde žádný model není: výchozí aktivaci vrstvy vytvořené bez ní (`DefaultHiddenActivation`), optimizér samostatné vrstvy (`DefaultOptimizer`) a sdílený generátor náhody pro modely bez seedu (`Random`).
+`GeneralNeuralNetworkSettings` drží jen záložní hodnoty pro celý proces, použité tam, kde žádný model není: výchozí aktivaci vrstvy vytvořené bez ní (`DefaultHiddenActivation`), optimizér samostatné vrstvy (`DefaultOptimizer`) a sdílený generátor náhody pro modely bez seedu (`Random`, výchozí je vláknově bezpečný `Random.Shared`; pokud ho nahradíte a modely bez seedu používáte z více vláken, musí být vláknově bezpečná i náhrada).
 
 ### Tvorba grafů
 
@@ -542,11 +659,30 @@ Stav jde zvenku jen číst (`Output`, `RawOutput`, `Inputs`, `Activation`, `Opti
 zapisuje do něj jen knihovna, takže ho nejde omylem změnit mimo pořadí, ve kterém trénink
 počítá. `Weights` vrací přímo pole vah.
 
-### Odvození tvaru vstupu (lazy)
+### Stavba modelu
 
-Vrstvy se vytvářejí bez znalosti velikosti vstupu — zadává se jen počet neuronů (nebo kernelů). Při prvním dopředném průchodu model zaznamená tvar vstupu do `Context.InputShape` a zapojí řetěz ve dvou krocích: `WireShapes()` na každé vrstvě zleva doprava odvodí tvar jejího vstupu z výstupu předchozí vrstvy; pak `MaterializeParameters()` jedním průchodem zleva doprava alokuje a inicializuje parametry (neurony, kernely). Proto váhy vrstvy neexistují, dokud model poprvé neuvidí data. Model jde zapojit i předem přes `model.Layers.SetInputShape(new[] { … })`.
+Vrstva, kterou vytvoříte, je jen **popis** — `new Dense(64, new ReLU())` ví, že bude mít
+64 neuronů (`NeuronCount`), ale váhy ještě nemá (`IsBuilt` je false, `Neurons` je prázdné,
+`InputShape` je `null`), protože nezná svůj vstup. Model vrstvy **postaví**, jakmile zná tvar
+dat: při prvním průchodu, nebo dřív přes `model.Layers.SetInputShape(new[] { … })`. Stavba má
+dva kroky:
 
-Protože se parametry losují v pořadí architektury, dva modely se stejným seedem a stejnou architekturou dostanou stejné váhy bez ohledu na to, jestli vznikly přes `Add()` nebo `Insert()`.
+1. Celý řetěz se **naplánuje**: pro každou vrstvu zleva doprava `ComputeOutputShape()` odvodí
+   tvar výstupu z tvaru vstupu, aniž by cokoli změnila. Vrstva, která svůj vstup vzít nemůže
+   (kernel se nevejde, nepodporovaný počet rozměrů), vyhodí výjimku už tady — dřív, než se
+   cokoli vylosuje, takže model nikdy nezůstane postavený napůl.
+2. Vrstvy se **postaví** jedním průchodem zleva doprava: alokují se buffery a náhodně se
+   inicializují parametry. `Context.InputShape` pak drží tvar, pro který je model postavený.
+
+Protože se parametry losují v pořadí architektury, dva modely se stejným seedem a stejnou
+architekturou dostanou stejné váhy bez ohledu na to, jestli vznikly ze seznamu, přes `Add()` nebo
+přes `Hidden.Insert()`.
+
+Změna struktury postaveného modelu (přidání, odebrání nebo výměna vrstev) vrátí na popis ty vrstvy,
+kterým se tím posune vstup — typicky vrstvu hned za vloženou nebo odebranou; postaví se znovu
+při dalším průchodu, ostatní si váhy nechají. Načtený model je postavený hned; obnova nejlepšího
+modelu na konci `TrainLoop` (i `LoadWeightsInPlace` se souborem stejné architektury) nahraje
+parametry do existujících vrstev, takže odkazy, které na ně držíte, dál platí.
 
 ### Dopředný průchod
 

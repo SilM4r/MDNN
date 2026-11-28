@@ -9,7 +9,8 @@
   <!-- NuGet package. Published manually (dotnet pack + dotnet nuget push); CI does not publish anything. -->
   <PropertyGroup>
     <PackageId>MDNN</PackageId>
-    <Version>2.0.0</Version>
+    <Version>3.0.0</Version>
+    <PackageReleaseNotes>https://github.com/SilM4r/MDNN/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <Authors>SilM4r</Authors>
     <Description>Neural network library for C#, written from scratch: Dense, Conv, MaxPool and RNN layers, Adam/Momentum/SGD, L2 and dropout, data-parallel training, gradient-checked and verified against PyTorch.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -17,7 +18,7 @@
     <RepositoryUrl>https://github.com/SilM4r/MDNN</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>neural-network;deep-learning;machine-learning;cnn;rnn</PackageTags>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
     <!-- XML docs ship with the package so IntelliSense shows them; a public member without
          docs is a build warning. Symbols go to a separate .snupkg. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -26,7 +27,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <!-- a short README for nuget.org; the full documentation is README.md on GitHub -->
+    <None Include="..\..\NUGET_README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
