@@ -10,12 +10,8 @@ namespace MDNN.Tests;
 /// <summary>
 /// Building a layer: a freshly constructed layer is only a DESCRIPTION (no weights), the model
 /// builds it once the shape of the data is known, and a built model rejects data of a different
-/// shape unless the user asks for a rebuild (Rebuild / RebuildIncompatible).
-///
-/// Previously the description was encoded in placeholder parameters (neurons with zero weights,
-/// kernels with zero channels), the unknown shape was the sentinel {0}, five places built the
-/// model each in their own way, and a different shape of data either silently re-randomized the
-/// first layer or was multiplied with a part of its weights.
+/// shape unless the user asks for a rebuild (Rebuild / RebuildIncompatible). Data of another shape
+/// must never silently re-randomize the first layer or be multiplied with a part of its weights.
 /// </summary>
 public class BuildLifecycleTests : GradientCheckTestBase
 {
@@ -72,12 +68,12 @@ public class BuildLifecycleTests : GradientCheckTestBase
         Assert.False(dense.IsBuilt);
         Assert.Null(dense.InputShape);
         Assert.Equal(64, dense.NeuronCount);
-        Assert.Empty(dense.Neurons);          // previously 64 placeholder neurons with zero weights
+        Assert.Empty(dense.Neurons);          // guards: used to be 64 placeholder neurons with zero weights
 
         Assert.False(conv.IsBuilt);
         Assert.Equal(8, conv.Filters);
         Assert.Equal(3, conv.KernelSize);
-        Assert.Empty(conv.Kernels);           // previously kernels with zero input channels
+        Assert.Empty(conv.Kernels);           // guards: used to be kernels with zero input channels
     }
 
     [Fact]
@@ -120,7 +116,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         var model = new NeuralNetwork(new Dense(1, new Linear()), seed: 1);
         model.GetResults(new Tensor(new double[] { 1, 2, 3, 4, 5, 6, 7, 8 }));
 
-        // previously: computed from the first 4 of 8 weights, without a word
+        // guards: this used to compute silently with the first 4 of 8 weights
         var ex = Assert.Throws<ArgumentException>(() => model.GetResults(new Tensor(new double[] { 1, 2, 3, 4 })));
         Assert.Contains("Rebuild", ex.Message);
     }
@@ -141,7 +137,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         double[] before = WeightsOf(model.Layers.Layers[0]);
         var (wider, y) = Data(5);
 
-        // previously: the first layer silently got 5 new random weights per neuron
+        // guards: the first layer used to silently get 5 new random weights per neuron
         var ex = Assert.Throws<ArgumentException>(() => Silent(() => model.Train.SimpleTrainLoop(wider, y, 1, 4)));
         Assert.Contains("RebuildIncompatible", ex.Message);
         Assert.Equal(before, WeightsOf(model.Layers.Layers[0]));
@@ -237,7 +233,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         // a 5×5 kernel does not fit the 2×2 output of the first Conv
         Assert.Throws<ArgumentException>(() => model.Layers.Add(new Conv(2, 5, new ReLU())));
 
-        Assert.Equal(2, model.Layers.Layers.Count);                 // previously the layer was already in the list
+        Assert.Equal(2, model.Layers.Layers.Count);                 // guards: the layer used to stay in the list
         Assert.All(model.Layers.Layers, l => Assert.True(l.IsBuilt));
         model.GetResults(new Tensor(new double[4, 4, 1]));          // and the model still works
     }
@@ -295,8 +291,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
     [Fact]
     public void TrainLoop_with_a_custom_activation_finishes()
     {
-        // previously: the whole training ran and then restoring the best model crashed, because the
-        // activation was looked up by name ("Swish is not built in")
+        // guards: restoring the best model used to look the activation up by name and crash after training
         var model = Quiet(new NeuralNetwork(new Dense(1, new Linear()), new Adam(0.01), new MSE(), seed: 2));
         var swish = new Swish();
         model.Layers.Add(new Dense(4, swish));
@@ -318,7 +313,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
 
         Silent(() => model.Train.TrainLoop(x, y, 6, 4));
 
-        // previously: new objects from the snapshot; `hidden` kept the weights of the LAST epoch
+        // guards: restoring used to create new objects, so `hidden` kept the weights of the LAST epoch
         Assert.Same(hidden, model.Layers.Layers[0]);
         Assert.Same(layers, model.Layers);
     }
@@ -390,21 +385,19 @@ public class BuildLifecycleTests : GradientCheckTestBase
 
         Silent(() => model.Train.TrainLoop(x, y, 2, 8));
 
-        // previously: the replicas built their own copies of the new layer and trained those; the
-        // original kept 6 placeholder neurons with ZERO weights and the training was lost
+        // guards: the replicas used to build and train their own copies, leaving the original with zero weights
         var added = (Dense)model.Layers.Layers[1];
         Assert.True(added.IsBuilt);
         Assert.Equal(4, added.Neurons[0].Weights.Length);
         Assert.Equal(6, ((Dense)model.Layers.Layers[2]).Neurons[0].Weights.Length);
     }
 
-    // ------------------------------------------------------------ self-CR fixes
+    // ------------------------------------------------------------ layers built beforehand, failed loads, rebuilds
 
     [Fact]
     public void A_model_of_layers_built_beforehand_can_be_trained()
     {
-        // previously: every layer was built, so nothing recorded the model's input and training
-        // refused to start ("The input layer must have at least one input")
+        // guards: with every layer already built, nothing used to record the model's input and training refused to start
         var output = new Dense(1, new Linear());
         output.Build(new[] { 3 });
         var model = Quiet(new NeuralNetwork(output, new SGD(0.1), new MSE(), seed: 1));
@@ -461,7 +454,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
 
         Assert.ThrowsAny<ArgumentException>(() => model.LoadWeightsFromString(file.ToJsonString()));
 
-        // previously: the first layer already had the file's weights when the second one threw
+        // guards: the first layer used to hold the file's weights already when the second one threw
         Assert.Equal(before, WeightsOf(model.Layers.Layers[0]));
         Assert.Same(optimizerBefore, model.Context.Optimizer);
     }
@@ -476,7 +469,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
 
         model.Context.Optimizer = new SGD(0.5);
 
-        // previously: the change-notification stayed disconnected and the neurons kept their Adam
+        // guards: the change notification used to stay disconnected and the neurons kept their Adam
         Assert.All(((Dense)model.Layers.Layers[0]).Neurons, n => Assert.IsType<SGD>(n.Optimizer));
     }
 
@@ -495,7 +488,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         Assert.ThrowsAny<ArgumentException>(() => model.LoadWeightsFromString(file.ToJsonString()));
 
         Assert.Same(first, model.Layers.Layers[0]);
-        Assert.Same(optimizerBefore, model.Context.Optimizer);   // previously: the file's SGD
+        Assert.Same(optimizerBefore, model.Context.Optimizer);   // guards: used to be the file's SGD
         model.Context.Optimizer = new Momentum(0.1, 0.9);
         Assert.All(((Dense)first).Neurons, n => Assert.IsType<Momentum>(n.Optimizer));
     }
@@ -509,7 +502,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         model.Layers.ReplaceAll([new Dense(3, new Linear())]);
         Assert.Null(model.Context.InputShape);   // nothing built is left, so nothing to protect
 
-        // previously (this branch): "The model is built for input 8"; on main: 8 weights × 4 inputs
+        // guards: this used to fail with "built for input 8" or multiply 8 weights with 4 inputs
         model.GetResults(new Tensor(new double[4]));
         Assert.Equal(4, ((Dense)model.Layers.Layers[0]).Neurons[0].Weights.Length);
     }
@@ -523,7 +516,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         model.Layers.RebuildIncompatible();
         model.LoadWeightsFromString(file);
 
-        // previously: the pending rebuild threw the just-loaded weights away on the next sample
+        // guards: the pending rebuild used to throw the just-loaded weights away on the next sample
         Assert.Throws<ArgumentException>(() => model.GetResults(new Tensor(new double[5])));
     }
 
@@ -540,7 +533,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         model.ResetSequence();
         double[] fromEmptyState = model.GetResults(x).Data;
 
-        // previously: the first step after the rebuild used h(t-1) of the DISCARDED weights
+        // guards: the first step after a rebuild used to use h(t-1) of the DISCARDED weights
         Assert.Equal(fromEmptyState, first);
     }
 
@@ -550,7 +543,7 @@ public class BuildLifecycleTests : GradientCheckTestBase
         var dense = new Dense(4);
         var conv = new Conv(2, 3, new ReLU(), "same");
 
-        // previously: a "built" Dense with zero weights per neuron
+        // guards: this used to give a "built" Dense with zero weights per neuron
         Assert.Throws<ArgumentException>(() => dense.Build(new[] { 0 }));
         Assert.Throws<ArgumentException>(() => conv.Build(new[] { 0, 0, 1 }));
         Assert.False(dense.IsBuilt);

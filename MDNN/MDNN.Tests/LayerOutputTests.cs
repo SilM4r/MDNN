@@ -10,19 +10,11 @@ using MDNN.Losses;
 namespace MDNN.Tests;
 
 /// <summary>
-/// What a layer returns to the outside is a SNAPSHOT, not a window into its working buffer.
-///
-/// Previously both `Dense` and `RNN` returned `new Tensor(output)`, where `output` is an array the
-/// layer overwrites on every pass. `Tensor` copies its data only on the first access to `.Data`,
-/// so a result kept from the first forward pass CHANGED RETROACTIVELY after the second one:
-///
-///     var a = model.GetResults(x1);
-///     var b = model.GetResults(x2);
-///     a.Data  →  values for x2
-///
-/// Inside the library this did no harm (`.Data` is always read immediately), but it is public API.
-/// Conv and MaxPool did not have the problem in `FeedForward` (the jagged-to-tensor conversion
-/// copied), but they did in `Output`, and also reported a wrong `Shape` because `double[][][]` has Rank 1.
+/// What a layer returns to the outside is a SNAPSHOT, not a window into its working buffer: a
+/// <c>Tensor</c> copies its data only on the first access to <c>.Data</c>, so wrapping a buffer the
+/// layer overwrites on every pass would change a kept result retroactively after the next pass.
+/// The library itself reads <c>.Data</c> immediately, but this is public API. <c>Output</c> must
+/// also report the real <c>Shape</c> (a <c>double[][][]</c> has Rank 1).
 /// </summary>
 public class LayerOutputTests
 {
@@ -112,8 +104,8 @@ public class LayerOutputTests
     [Fact]
     public void Conv_layer_output_reports_the_real_shape()
     {
-        // `double[][][]` has Rank 1, so `new Tensor(array)` inferred a Shape of just [outH].
-        // The data was right, the Shape was not; it shows when Conv is the output layer.
+        // `double[][][]` has Rank 1, so `new Tensor(array)` would infer a Shape of just [outH]:
+        // the data right, the Shape not. It shows when Conv is the output layer.
         var model = new NeuralNetwork(new Conv(2, 2, new Linear(), "valid"), new SGD(0.01), new MSE(), seed: 1);
 
         Tensor fromForward = model.GetResults(new Tensor(Image(4, 4, 1, 0.0)));

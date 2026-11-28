@@ -35,9 +35,8 @@ public class ExceptionTypeTests
     [Fact]
     public void Inputs_and_targets_with_different_sample_counts()
     {
-        // Note: LabeledData already rejects this case (its own ArgumentException), so the check
-        // in Train.CheckTensorShapes is never reached. The test guards the resulting exception
-        // type, not that particular line; it would have passed before the conversion too.
+        // LabeledData already rejects this case with its own ArgumentException, so the check in
+        // Train.CheckTensorShapes is never reached; the test pins the exception type the caller sees.
         var model = Model();
         Assert.Throws<ArgumentException>(() =>
             model.Train.TrainLoop(new double[,] { { 1 }, { 2 }, { 3 } }, new double[,] { { 1 }, { 2 } }, 1, 1));
@@ -75,8 +74,8 @@ public class ExceptionTypeTests
         Assert.Contains("Identity", ex.Message);
     }
 
-    // Conv and MaxPool parameters used to be unchecked: an unknown padding silently behaved like
-    // "valid", and a zero or negative size failed only deep inside an allocation or a division by zero.
+    // Conv and MaxPool check their parameters up front; a zero or negative size would otherwise fail
+    // only deep inside an allocation or a division by zero. Guards: an unknown padding used to act as "valid".
     [Theory]
     [InlineData("smae")]
     [InlineData("full")]

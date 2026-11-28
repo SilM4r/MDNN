@@ -169,7 +169,7 @@ public class LayerListTests : GradientCheckTestBase
         var model = new NeuralNetwork(new Dense(1, new Linear()), seed: 1);
         model.Layers.Add(shared);
 
-        // previously allowed: two positions sharing weights and buffers → gradient with the wrong sign
+        // guards: two positions sharing weights and buffers used to be allowed → gradient with the wrong sign
         Assert.Throws<ArgumentException>(() => model.Layers.Add(shared));
         Assert.Throws<ArgumentException>(() => model.Layers.Hidden.Insert(0, shared));
         Assert.Throws<ArgumentException>(() => model.Layers.Add(model.Layers.Layers[1]));   // the output layer too
@@ -214,7 +214,7 @@ public class LayerListTests : GradientCheckTestBase
 
         var model = new NeuralNetwork([layer], new Adam(0.01), new MSE(), seed: 1, outputLayer: new Dense(1, new Linear()));
 
-        // previously: the model reported Adam, the layer trained with the global SGD
+        // guards: the model used to report Adam while the layer trained with the global SGD
         Assert.All(layer.Neurons, n => Assert.IsType<Adam>(n.Optimizer));
     }
 
@@ -326,7 +326,7 @@ public class LayerListTests : GradientCheckTestBase
         var model = ThreeLayers(out _, out _, out var output);
         var added = new Dense(3, new ReLU());
 
-        // previously Insert(Count, x) on the whole chain made x the new output layer
+        // guards: Insert(Count, x) on the whole chain used to make x the new output layer
         model.Layers.Hidden.Insert(model.Layers.Hidden.Count, added);
 
         Assert.Same(added, model.Layers.Hidden[2]);
@@ -340,7 +340,7 @@ public class LayerListTests : GradientCheckTestBase
         var model = new NeuralNetwork([new Dense(5, new ReLU())], outputLayer: new Dense(1, new Linear()));
         Layer output = model.Layers.Output;
 
-        // previously RemoveAt(last) removed the output layer and the hidden one took its place
+        // guards: RemoveAt(last) used to remove the output layer and the hidden one took its place
         Assert.Throws<ArgumentOutOfRangeException>(() => model.Layers.Hidden.RemoveAt(1));
 
         model.Layers.Hidden.RemoveAt(0);

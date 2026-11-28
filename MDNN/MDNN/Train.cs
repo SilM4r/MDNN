@@ -22,9 +22,8 @@ namespace MDNN
         private uint _reportsWithoutImprovement;   // early stopping: number of valid reports without improvement
         private bool _stopEarly;                    // early stopping: flag to exit the loop
 
-        // A single source of randomness for the whole model (sample order and dataset shuffling).
-        // Previously there was a separate `new Random()` here and ShuffleTensor used
-        // Random.Shared — three independent sources meant an experiment could not be repeated.
+        // The model's single generator (sample order and dataset shuffling), so a seeded run
+        // can be repeated exactly.
         private Random Rnd => _model.Context.Random;
 
         private List<int> _listOfepoch = [];
@@ -36,19 +35,17 @@ namespace MDNN
         /// <summary>How many progress reports to print during one training run (default 100).</summary>
         public uint ConsoleReportCount { get; set; } = 100;
 
-        // Report every N epochs. Previously this was computed inline as
-        // `_totalEpoch / ConsoleReportCount` and the clamp was written DIRECTLY into the public
-        // ConsoleReportCount, permanently overwriting the user's setting
-        // (after 5 epochs it stayed 5 even for a following 5000-epoch run).
+        // Report every N epochs, derived from ConsoleReportCount per run (ResolveReportInterval).
+        // The clamp goes here, never into the public setting, so a short run does not change
+        // the report count of the next one.
         private uint _reportInterval = 1;
 
         // internal for tests: "how many reports per run" is otherwise visible only in the console,
         // and scraping Console.Out would be fragile (tests run in parallel).
         internal uint ReportInterval => _reportInterval;
 
-        // State for the remaining-time estimate. Previously these were statics in ConsoleController,
-        // so a second training run in the process saw values from the first, got pastEpochs == 0 and
-        // (subTime * n) / 0 threw OverflowException. Now per-instance and reset at the start of a run.
+        // State for the remaining-time estimate. Per instance and reset at the start of each run,
+        // so a second run in the process does not compute its estimate from the first run's times.
         internal DateTime LastReportTime = DateTime.MinValue;
         internal uint LastReportEpoch = 0;
 
@@ -83,14 +80,14 @@ namespace MDNN
         // Early stopping: stop training when the valid loss has not improved for `patience` valid reports.
         // Thanks to the in-memory snapshot the best model is restored at the end anyway (restore-best for free).
         /// <summary>Enables early stopping (opt-in, off by default).</summary>
-        public bool EarlyStoppingEnabled { get; set; } = false;      // opt-in, off by default → backward compatible
+        public bool EarlyStoppingEnabled { get; set; } = false;
         /// <summary>Number of valid reports without improvement after which training stops.</summary>
-        public uint EarlyStoppingPatience { get; set; } = 10;        // valid reports without improvement = stop
+        public uint EarlyStoppingPatience { get; set; } = 10;
         /// <summary>Minimum decrease of the valid loss that counts as an improvement.</summary>
-        public double EarlyStoppingMinDelta { get; set; } = 0.0;     // min. loss decrease that counts as an improvement
+        public double EarlyStoppingMinDelta { get; set; } = 0.0;
 
         // Dataset split ratios. null = computed from the remainder (shared equally among the unset ones).
-        // When all are null, 0.7 / 0.15 / 0.15 is used (the long-standing default).
+        // When all are null, 0.7 / 0.15 / 0.15 is used.
         // E.g. Train=0.6, Valid=0.2, Test=null → test becomes 0.2.
         /// <summary>Share of the data used for training; null = computed from the remainder.</summary>
         public double? TrainSplitRatio { get; set; }
@@ -107,17 +104,14 @@ namespace MDNN
         private Tensor? _testDataCurrentOutput;
         private Tensor? _validDataCurrentOutput;
         // Datasets supplied by the USER via SetDatasets(). Kept separate from the working fields
-        // above, because those are overwritten (sliced) during a run — without this distinction a
-        // second TrainLoop on the same model saw leftovers of the first run and trained on the
-        // WHOLE dataset including the test part.
+        // above, which every run overwrites with slices: each run starts again from what the user
+        // supplied, never from the previous run's slices.
         private LabeledData? _explicitTrain;
         private LabeledData? _explicitValid;
         private LabeledData? _explicitTest;
 
-        // ALL read-only. Previously valid/test could be set through four independent setters,
-        // which allowed inputs without targets and bloated SplitDatasets into four branches
-        // depending on what the user had filled in. The only way in is now SetDatasets(),
-        // where LabeledData keeps inputs and targets together.
+        // All read-only: the only way in is SetDatasets(), where LabeledData keeps inputs and
+        // targets together, so a set with inputs but no targets cannot exist.
         /// <summary>Training inputs of the current run (after splitting); null before training.</summary>
         public Tensor? TrainInputs => _trainDataInputs;
         /// <summary>Training targets of the current run (after splitting); null before training.</summary>
@@ -134,23 +128,12 @@ namespace MDNN
         /// <summary>True when the datasets were set explicitly via <see cref="SetDatasets"/>.</summary>
         public bool HasExplicitDatasets => _explicitTrain != null;
 
-        // The missing set is carved out — but from DIFFERENT places, depending on which one is missing:
-        //
-        //   SetDatasets(train, valid)        → TEST is carved from valid (train stays whole)
-        //   SetDatasets(train, null, test)   → VALID is carved from TRAIN (typical for MNIST)
-        //   SetDatasets(train, valid, test)  → nothing is carved
-        //
-        //   SetDatasets(train)               → both valid AND test are carved from train (70/15/15)
-        //
-        // The asymmetry is intentional: the test set is the final unbiased estimate, so it is NEVER
-        // carved from. A missing valid set comes from train, as is common practice. A missing test
-        // set comes from valid, so the user's training set stays whole. When both are missing,
-        // train is the only source.
-        //
-        //
-        // To avoid losing part of the validation set to a test set you will not use, set
-        // `TestAfterTraining = false` — then no test is carved from valid and valid stays whole.
-        // You can then test the model yourself with Evaluate(...).
+        // Where a missing set is carved from:
+        //   SetDatasets(train)              → valid and test from train (by the split ratios)
+        //   SetDatasets(train, valid)       → test from valid, so train stays whole
+        //   SetDatasets(train, null, test)  → valid from train (typical for MNIST)
+        // The test set is never carved from: it is the final unbiased estimate. With
+        // TestAfterTraining = false no test is carved from valid, and valid stays whole.
         /// <summary>
         /// Sets your own datasets. A missing validation or test set is carved from another set.
         /// Then train with the data-less overload <c>TrainLoop(epochs, miniBatchSize)</c>.
@@ -167,9 +150,6 @@ namespace MDNN
             _explicitTest = test;
         }
 
-        // NOTE the change of meaning: previously `UpdateParams()` incremented this counter, and since
-        // it was called once per "epoch" it came out the same. With conventional epochs there are as
-        // many optimizer steps per epoch as there are batches, so the counters diverged.
         /// <summary>
         /// Number of COMPLETED epochs, i.e. full passes over the training set. Manual training
         /// (Fit + UpdateParams in your own loop) has no epochs, so it stays 0; see <see cref="OptimizerSteps"/>.
@@ -262,9 +242,8 @@ namespace MDNN
         /// <returns>The model output for <paramref name="inputs"/>.</returns>
         public Tensor Fit(Tensor inputs, Tensor targets)
         {
-            // An unbuilt model is built here, on this first sample — with the TARGET too, so an output
-            // layer sized by the targets gets its size (GetResults alone has no targets). The same single
-            // place as everywhere, LayerManager.EnsureBuilt; a built model skips it.
+            // Built here with the TARGET shape too, so an output layer sized by the targets gets its
+            // size (GetResults alone has no targets).
             if (_model.Layers.NeedsBuild || _model.Layers.AcceptsNewTargetSize)
             {
                 _model.Layers.EnsureBuilt(inputs.Shape, targets.Shape);
@@ -301,9 +280,8 @@ namespace MDNN
         {
             CheckLayersAreNotEmpty();
 
-            // Convention B: a single pass. Previously the whole array of gradients was computed
-            // first and applied in a second pass; now each layer accumulates its own gradients
-            // directly and passes only ∂L/∂input down.
+            // A single pass: each layer accumulates its own gradients and passes
+            // only ∂L/∂input down.
             Gradient.RunBackward(targets, _model);
         }
 
@@ -410,9 +388,7 @@ namespace MDNN
                 {
                     for (int j = 0; j < outputs[i].Length; j++)
                     {
-                        // We count TIME STEPS, not output neurons. Previously this was
-                        // `maxScore += output.Length` while score grew by 1 per step, so
-                        // score/maxScore was meaningless in sequential mode.
+                        // Time steps, not output neurons: score also grows by 1 per step.
                         maxScore++;
 
                         if (IsPredictionCorrect(outputs[i][j], targets.GetSubTensor([i, j]).Data))
@@ -529,9 +505,8 @@ namespace MDNN
 
             // At the end the model holds the BEST weights (lowest valid loss), not the last
             // epoch — the in-memory snapshot is restored in place (identity and datasets stay).
-            // This happens regardless of TestAfterTraining: previously the restore was inside the
-            // condition below, so with the test turned off the model kept the last (worse) state
-            // even though early stopping and the "Best valid loss" output reported the best one.
+            // Outside the TestAfterTraining condition, so the model always matches the reported
+            // "Best valid loss".
             if (_bestSnapshot != null)
             {
                 _model.LoadWeightsFromString(_bestSnapshot);
@@ -558,9 +533,8 @@ namespace MDNN
         {
             uint epoch = this._epoch;
 
-            // Lowest training loss reached — AutoSave depends on it. Previously it started at 100,
-            // so a task with a loss above 100 (unscaled targets, MSE as a sum) saved nothing
-            // until the loss fell below that threshold.
+            // Lowest training loss reached — AutoSave depends on it. Starts at MaxValue so the
+            // first report saves whatever the scale of the loss (unscaled targets can exceed 100).
             double minLoss = double.MaxValue;
 
             if (miniBatchSize < 1)
@@ -577,9 +551,8 @@ namespace MDNN
             ResolveReportInterval(epochs);
 
 
-            // Previously this re-wired the model on every call — and when the data got wider, it
-            // silently gave the first layer new random weights. Now different data are an error
-            // (see LayerManager.Rebuild / RebuildIncompatible).
+            // A built model is not re-wired: data of a different width is an error rather than new
+            // random weights in the first layer (see LayerManager.Rebuild / RebuildIncompatible).
             _model.Layers.EnsureBuilt(new int[] { inputs[0].Length }, new int[] { targets[0].Length });
 
             CheckLayersAreNotEmpty();
@@ -608,10 +581,8 @@ namespace MDNN
                 {
                     double loss = _model.Context.Loss.GetAverageLossPerIteration();
 
-                    // Same policy as in TrainLoop (ExtraControlFunc): divergence = an exception,
-                    // not a silent `return`. Previously this only printed "Error: Nan number" and
-                    // the method ended as if successful — the caller could not tell "trained"
-                    // from "fell apart in the first epoch".
+                    // Same policy as in TrainLoop (ExtraControlFunc): divergence throws, so the
+                    // caller can tell "trained" from "fell apart".
                     if (!double.IsFinite(loss))
                     {
                         ConsoleController.ShowError("NaN value in output", "The output from the neural network is either too small or too large, hence the value of nan. Please try other values in the training parameters (for example the learning rate or other hyperparameters).", true);
@@ -646,10 +617,8 @@ namespace MDNN
                 ShuffleTensor(inputs, targets, out inputs, out targets);
             }
 
-            // The mode belongs to THIS run. Previously only `true` was written here, so once a model
-            // had been trained on sequences it stayed in sequence mode for good: a following
-            // TrainLoop(..., isSequence: false) treated ordinary samples as sequences and failed on
-            // a reshape.
+            // The mode belongs to THIS run, `false` included: a model trained on sequences earlier
+            // must train on ordinary samples again with isSequence: false.
             _model.Context.SequenceTrain = isSequence;
 
             (inputs, targets) = ShapeForTraining(inputs, targets, "training");
@@ -668,7 +637,7 @@ namespace MDNN
             _listOfTrainLoss = [];
 
             // The batch size must be at least 1 — `start += batchSize` with zero would be an
-            // infinite loop. (Previously zero silently meant no training.)
+            // infinite loop.
             if (miniBatchSize < 1)
             {
                 throw new ArgumentException("The minibatch size must be at least 1.", nameof(miniBatchSize));
@@ -676,10 +645,8 @@ namespace MDNN
 
             this._sizeOfMiniBatch = miniBatchSize;
 
-            // `epochs` is the NUMBER of epochs of this run, not the model's target epoch.
-            // Previously it was stored directly in _totalEpoch, so a second TrainLoop(5) on a model
-            // with five completed epochs silently did nothing (the loop starts at _epoch and 5 < 5
-            // is false). On a fresh model both give the same result, so nobody noticed.
+            // `epochs` is the NUMBER of epochs of this run, not the model's target epoch: a second
+            // TrainLoop(5) on a model with five completed epochs trains five more.
             _totalEpoch = _epoch + epochs;
 
             _lowestLoss = double.MaxValue;
@@ -737,26 +704,8 @@ namespace MDNN
                 throw new ArgumentNullException(a == null ? "inputs" : "targets", "It is not possible to train with empty inputs (Tensor).");
             }
 
-            
-            /*
-            if(B.Shape.Length != A.Shape.Length)
-            {
-                throw new Exception("both inputs_values and current_output_values must have the same number of dimension array");
-            }
-            */
-
-            //int size = A.Shape.Length;
-
-            /*
-            for(int i = 0; i < (size-1); i++)
-            {
-                if (B.Shape[i] != A.Shape[i])
-                {
-                    throw new Exception("both inputs_values and current_output_values must have the same array dimensions");
-                }
-            }
-            */
-
+            // Only the sample count is compared: inputs and targets of one sample may have any
+            // (different) shapes.
             if (b.Shape[0] != a.Shape[0])
             {
                 throw new ArgumentException("Inputs and targets must have the same first dimension (the number of samples).");
@@ -817,11 +766,6 @@ namespace MDNN
         // Splits the dataset into train/valid/test. Only TWO branches:
         //   1) the user supplied valid and/or test via SetDatasets() → used as given (ApplyExplicitDatasets)
         //   2) otherwise → everything is derived from the ratios
-        //
-        // Previously there were four, because valid and test could be set independently through
-        // four setters and every combination of "what the user filled in" had its own path. The
-        // combinations grew exponentially, and one of those branches silently trained on the
-        // whole dataset including the test set.
         internal void SplitDatasets(Tensor inputs, Tensor targets)
         {
             // At least one of valid/test supplied → the missing one is carved (ApplyExplicitDatasets).
@@ -835,8 +779,8 @@ namespace MDNN
             int totalSize = inputs.Shape[0];
 
             // Each of the three parts must get at least one sample, otherwise Slice() throws
-            // "Invalid slice range!". Without this EVERY dataset smaller than 7 samples crashed:
-            // 15 % of 4 rounds down to zero, so the validation set came out empty.
+            // "Invalid slice range!". By the ratios alone a small dataset gets an empty part:
+            // 15 % of 4 rounds down to zero (hence the clamp below).
             if (totalSize < 3)
             {
                 throw new ArgumentException(
@@ -862,16 +806,10 @@ namespace MDNN
             _testDataCurrentOutput = targets.Slice(trainDataSize + validDataSize, testDataSize);
         }
 
-        // ONE EPOCH = one full pass over the training set.
-        //
-        // Previously an "epoch" was `miniBatchSize` random draws WITH replacement followed by one
-        // optimizer step, so some samples were never seen and `epochs` was really the number of
-        // optimizer steps, not passes over the data.
-        //
-        // Now: every epoch shuffles the order of ALL training samples and walks through them in
-        // batches of `miniBatchSize`, with one `UpdateParams()` per batch. The last batch may be
-        // smaller — `Neuron.UpdateWeightsAndBias` divides by the actual number of accumulated
-        // samples, so the gradient average is still correct.
+        // ONE EPOCH = one full pass over the training set: the order of ALL training samples is
+        // shuffled and walked in batches of `miniBatchSize`, one `UpdateParams()` per batch.
+        // The last batch may be smaller — `Neuron.UpdateWeightsAndBias` divides by the actual
+        // number of accumulated samples, so the gradient average is still correct.
         private void RunOneEpoch(Tensor inputs, Tensor targets)
         {
             int[] order = ShuffledIndices(inputs.Shape[0]);
@@ -923,13 +861,9 @@ namespace MDNN
         //   sequences  [sequence, step]  → [sequence, step, 1]   (one feature per step)
         //   samples    [sample]          → [sample, 1]           (one value per sample)
         // and checks the number of dimensions. Inputs and targets independently.
-        //
-        // Previously this was done only for the TRAINING data, in place via Reshape. Validation and
-        // test sets given with SetDatasets(...) stayed as they were, so sequences [n, steps] with an
-        // explicit validation set crashed at the first validation ("The number of indices must be
-        // less than the number of tensor dimensions"). The in-place Reshape also changed the shape
-        // of tensors the user owns. Now every dataset goes through here, and the result is a new
-        // Tensor over the same data — nothing is copied and the user's tensor stays as it was.
+        // EVERY dataset goes through here (train, valid, test, evaluated), so they all have the
+        // same form. The result is a new Tensor over the same data — nothing is copied and the
+        // user's tensor keeps its shape.
         private (Tensor inputs, Tensor targets) ShapeForTraining(Tensor inputs, Tensor targets, string dataset)
         {
             if (_model.Context.SequenceTrain)
@@ -951,8 +885,8 @@ namespace MDNN
                 Tensor shapedInputs = WithTrailingOne(inputs, 2);
                 Tensor shapedTargets = WithTrailingOne(targets, 2);
 
-                // One target per STEP. Previously a target per sequence ([n]) failed later with a bare
-                // ArgumentOutOfRangeException, and a different number of steps deep in the training loop.
+                // One target per STEP. Checked here, so a target per sequence or a different number
+                // of steps fails with a clear message instead of deep in the training loop.
                 if (shapedTargets.Shape.Length < 3)
                 {
                     throw new ArgumentException(
@@ -1062,14 +996,9 @@ namespace MDNN
 
         // User-supplied datasets → working fields. A missing test set is carved from valid; a
         // missing valid set is carved from train (never from test — see the branches below).
-        //
-        // Carving always uses the ORIGINAL supplied set (_explicitValid / _explicitTrain), not the
-        // working field. There used to be a bug here: test was cut from an already shrunk valid
-        // set, so the offset fell out of range ("Invalid slice range!"). With a source that is
-        // never overwritten this cannot happen.
-        //
-        // `train` is the user's training set already shaped for training (ShapeForTraining); the
-        // validation and test sets are shaped here, the same way.
+        // Carving always uses the ORIGINAL supplied set (_explicitValid / _explicitTrain), never a
+        // working field that an earlier run already shrank, so the slice offsets stay in range.
+        // `train` is already shaped for training (ShapeForTraining); valid and test are shaped here.
         private void ApplyExplicitDatasets(LabeledData train)
         {
             LabeledData? valid = _explicitValid == null ? null : ShapeForTraining(_explicitValid, "validation");
@@ -1111,10 +1040,9 @@ namespace MDNN
             }
             else
             {
-                // VALID is missing → carve it from TRAIN, not from test. The test set is the final
-                // unbiased estimate; carving validation data from it (used for model selection
-                // during training) would spoil that estimate. In practice the validation set is
-                // taken from train. Typical case: MNIST = train + test.
+                // VALID is missing → carve it from TRAIN, not from test: validation drives model
+                // selection, so taking it from the test set would spoil the final unbiased
+                // estimate. Typical case: MNIST = train + test.
                 var (keptTrain, carvedValid) = CarveInTwo(
                     train, trainRatio / (trainRatio + validRatio), "training");
 
@@ -1285,9 +1213,9 @@ namespace MDNN
         {
             Loss lossFunc = _model.Context.Loss;
             double loss = lossFunc.GetResetAverageLossPerIteration();
-            // The non-null contract is enforced HERE, not in Loss: the valid data via a guard +
-            // locals, the output from the return value of GetResults (always non-null), not from
-            // the nullable Output property. So null cannot reach CalculateLoss.
+            // Null is ruled out HERE, not in Loss: the valid data by the guard + locals, the
+            // outputs by taking GetResults' return value (never null) instead of the nullable
+            // Output property.
             if (ValidInputs == null || ValidTargets == null)
             {
                 throw new InvalidOperationException("The validation data is not set (SplitDatasets) — the validation loss cannot be computed.");

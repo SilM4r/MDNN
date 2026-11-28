@@ -11,11 +11,10 @@ namespace MDNN
     internal static class Gradient
     {
 
-        // ---------------------------------------------------------------- convention B
+        // ---------------------------------------------------------------- backward pass
         //
-        // Previously backpropagation had two phases: first the whole array of gradients was
-        // computed, then applied in a second pass. Now each layer accumulates its gradients
-        // directly and returns ∂L/∂input for the layer below.
+        // One pass from the last layer to the first: each layer accumulates its own gradients and
+        // returns ∂L/∂input for the layer below.
         /// <summary>
         /// Backpropagates the loss for <paramref name="targets"/> through all layers in a single pass.
         /// Nothing is returned; the result is the gradients accumulated in the layers.

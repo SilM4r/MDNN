@@ -4,19 +4,12 @@ using MDNN;
 namespace MDNN.Tests;
 
 /// <summary>
-/// Models saved by an EARLIER published version of the library must keep loading — and must give
-/// the same results.
-///
-/// The files in Fixtures/v2.0.0 were saved by the library at the tag v2.0.0 (MLP, CNN, RNN; Adam,
-/// Momentum, SGD), each after 20 training steps, together with what that version computed for them:
-/// the predictions right after loading, and the predictions after one more training step on the
-/// loaded model — which uses the optimizer state saved in the file.
-///
-/// The comparison allows a relative difference of 1e-12, not bit for bit: Math.Exp and Math.Tanh
-/// come from the platform's math library, and on Linux x64 they differ from macOS and Windows in
-/// the last bit (measured in CI: 1–3 ulp in Softmax and Tanh). A file read differently — a
-/// missing or shifted weight, the optimizer state not restored — changes the results by orders
-/// of magnitude more.
+/// Models saved by an EARLIER published version must keep loading and give the same predictions,
+/// right after loading and after one more training step (which uses the saved optimizer state).
+/// Fixtures/v2.0.0 (MLP, CNN, RNN; Adam, Momentum, SGD) come from tools/saved_model_fixtures.
+/// Tolerance is a relative 1e-12, not bit for bit: Math.Exp and Math.Tanh on Linux x64 differ from
+/// macOS and Windows in the last bit (measured in CI: 1–3 ulp in Softmax and Tanh), while a file
+/// read wrongly changes the results by orders of magnitude more.
 /// </summary>
 public class SavedModelCompatibilityTests
 {

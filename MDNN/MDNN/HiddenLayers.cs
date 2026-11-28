@@ -10,10 +10,6 @@ namespace MDNN
     /// Positions count ONLY the hidden layers: <c>Insert(Count, layer)</c> puts a layer just before the
     /// output layer, never after it, and <c>RemoveAt</c> can never remove the output layer. The output
     /// layer is changed only by <see cref="LayerManager.ReplaceOutput"/>.
-    ///
-    /// Previously <c>Insert</c>/<c>RemoveAt</c> indexed the whole chain, so they could also change the
-    /// output layer as a side effect: <c>Insert(Count, x)</c> made <c>x</c> the new output layer and
-    /// <c>RemoveAt(last)</c> turned the last hidden layer into it.
     /// </remarks>
     public sealed class HiddenLayers : IReadOnlyList<Layer>
     {

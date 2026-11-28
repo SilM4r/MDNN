@@ -12,11 +12,9 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// When a model is loaded, the loss and activations are created by the NAME stored in the file.
-///
-/// Previously both factories silently turned anything unknown into a default: the loss into MSE,
-/// the activation into Linear. The model then loaded without error and computed a different
-/// function than it was trained with. This hit custom losses/activations and above all old files
-/// with a Conv layer, which saved the activation name via ToString() (the full type name).
+/// An unknown name must be an error, not a silent default (MSE, Linear): the model would load
+/// and compute a different function than it was trained with. Also covers old Conv files, which
+/// stored the activation's full type name, and custom activations passed to LoadModel.
 /// </summary>
 public class ModelLoadNamesTests
 {
@@ -81,7 +79,7 @@ public class ModelLoadNamesTests
         model.GetResults(new Tensor(new double[] { 1.0, 2.0 }));
         string json = model.SaveAsJsonString();
 
-        // Previously it loaded with MSE and further training would use a different objective.
+        // guards: it loaded with MSE, so further training used a different objective.
         var target = new NeuralNetwork(new Dense(1, new Linear()), new SGD(0.1), new MSE(), seed: 1);
         var ex = Assert.Throws<ArgumentException>(() => target.LoadWeightsFromString(json));
         Assert.Contains("HalfMSE", ex.Message);
@@ -103,7 +101,7 @@ public class ModelLoadNamesTests
         var loaded = new NeuralNetwork(new Dense(1, new Linear()), new SGD(0.1), new MSE(), seed: 1);
         loaded.LoadWeightsFromString(modelNode.ToJsonString());
 
-        // Previously Linear: a trained CNN behaved like a linear network after loading.
+        // guards: it loaded as Linear, so a trained CNN behaved like a linear network.
         Assert.IsType<ReLU>(loaded.Layers.Layers[0].Activation);
     }
 
@@ -127,7 +125,7 @@ public class ModelLoadNamesTests
         public override double Derivative(double x) => 3 * x * x;
     }
 
-    // Dense, RNN and Conv each with a custom activation — every kind of layer that has one.
+    // Conv and Dense each with a custom activation (RNN has its own test below).
     private static (NeuralNetwork model, string path) SavedModelWithCustomActivations()
     {
         var model = new NeuralNetwork(new Dense(2, new Linear()), new Adam(0.01), new MSE(), seed: 3);
@@ -192,7 +190,7 @@ public class ModelLoadNamesTests
         var (_, path) = SavedModelWithCustomActivations();
         try
         {
-            // previously: "…cannot be loaded from a file yet" — there was no way at all
+            // the message must name the missing activation and the parameter that supplies it
             var ex = Assert.Throws<ArgumentException>(() => NeuralNetwork.LoadModel(path, activations: [new Cube()]));
             Assert.Contains("Swish", ex.Message);
             Assert.Contains("activations:", ex.Message);
@@ -238,7 +236,7 @@ public class ModelLoadNamesTests
         {
             var exact = new Named("MyLib.Swish");
 
-            // previously: the first in the list whose name matched the short form ("Swish") won
+            // guards: the first instance matching the short form ("Swish") won
             Assert.Same(exact, NeuralNetwork.LoadModel(path, activations: [new Named("Swish"), exact]).Layers.Layers[0].Activation);
             Assert.Same(exact, NeuralNetwork.LoadModel(path, activations: [exact, new Named("Swish")]).Layers.Layers[0].Activation);
         }
@@ -257,7 +255,7 @@ public class ModelLoadNamesTests
                                       outputLayer: new Dense(1, new Linear()));
         model.GetResults(new Tensor(new[] { 0.5 }));
 
-        // a different architecture → new layers from the file; previously "Swish is not built in"
+        // a different architecture → new layers from the file, which must reuse the model's Swish
         model.LoadWeightsFromString(other.SaveAsJsonString());
 
         Assert.Equal(3, ((Dense)model.Layers.Layers[0]).NeuronCount);

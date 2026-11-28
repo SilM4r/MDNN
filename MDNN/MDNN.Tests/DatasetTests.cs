@@ -11,13 +11,6 @@
 
   public class DataSplitTests : GradientCheckTestBase
   {
-      // There used to be a test `DividingDataIntoDatasets_userValidNoTest_carves_test_from_original_valid`
-      // guarding the branch "user supplied VALID but not TEST → carve test out of valid".
-      // That branch was REMOVED together with the setters: datasets are now supplied with a
-      // single SetDatasets(train, valid, test) call. The regression it guarded (test carved
-      // from an already shrunk valid → "Invalid slice range!") can no longer happen because
-      // that code path is gone. Replaced by the tests of the new semantics below.
-
       [Fact]
       public void Explicit_datasets_are_used_as_given()
       {
@@ -123,7 +116,7 @@
       public void SetDatasets_with_train_only_splits_everything()
       {
           // With neither valid nor test supplied, there is nothing to carve from but train —
-          // you get the classic ratio split (this used to be a separate method).
+          // you get the classic ratio split.
           var model = new NeuralNetwork(new Dense(1, new Linear()), new SGD(0.01), new MSE());
           var (x, y) = MakeSamples(100);
 
@@ -186,8 +179,8 @@
       [Fact]
       public void LabeledData_rejects_mismatched_sample_counts()
       {
-          // An inconsistent pair cannot even be constructed now — previously you could set
-          // inputs without targets and it only failed at the first valid report.
+          // An inconsistent pair cannot even be constructed.
+          // guards: inputs without targets used to fail only at the first valid report
           var (x, _) = MakeSamples(10);
           var (_, y) = MakeSamples(7);
 
@@ -245,9 +238,8 @@
 
   public class DatasetSplitLeakTests : GradientCheckTestBase
   {
-      // A second TrainLoop on the same model saw valid/test from the first run, took the
-      // "user supplied both valid and test" branch and set _trainDataInputs = the WHOLE dataset —
-      // so the second run also trained on the test data. Silently.
+      // A second TrainLoop must split the data again, not reuse valid/test of the first run.
+      // guards: the second run used to silently train on the WHOLE dataset, test data included
       private static (double[][] X, double[][] Y) Data(int n)
       {
           var X = new double[n][];
@@ -291,12 +283,10 @@
           Assert.Equal(20, train2 + valid2 + test2);      // nothing lost or duplicated
       }
 
-      // NOTE: this test does NOT catch the bug above (verified — it passed without the fix).
-      // When the user supplies their own valid set, both paths behave the same: the unfixed one
-      // takes the "have valid and test" branch and leaves them alone, the fixed one re-carves
-      // them from the same original. It is kept as a description of the intended semantics
-      // (user input must not keep shrinking with every run), not as proof of the fix — that is
-      // the test above, where the train set drifted 14 → 20.
+      // Not a regression test for the leak above (verified: it passes without the fix, since with a
+      // user-supplied valid set both paths leave the sets alone). It pins the intended semantics —
+      // user data must not keep shrinking with every run; the proof of the fix is the test above
+      // (there the train set drifted 14 → 20).
       [Fact]
       public void User_supplied_datasets_survive_repeated_runs()
       {
@@ -324,7 +314,7 @@
           model.Train.TrainLoop(5);
 
           // a repeated run must give the same split — carving always starts from the ORIGINAL
-          // supplied set, not the already shrunk one (that once caused "Invalid slice range!")
+          // supplied set, not the already shrunk one (guards: that used to fail with "Invalid slice range!")
           Assert.Equal(train1, model.Train.TrainInputs!.Shape[0]);
           Assert.Equal(valid1, model.Train.ValidInputs!.Shape[0]);
           Assert.Equal(test1, model.Train.TestInputs!.Shape[0]);
@@ -335,9 +325,7 @@
 
   public class TensorInputTypeTests : GradientCheckTestBase
   {
-      // Tensor.ConvertArrayToTensor used to compare elementType.Name with "Int"/"Float"/"Double".
-      // The real .NET names are Int32/Single/Double → only double got through; the others threw
-      // an exception whose own message promised int and float support.
+      // guards: element types used to be matched as "Int"/"Float", not the .NET names Int32/Single, so only double got through
       [Fact]
       public void ConvertArrayToTensor_accepts_double_jagged()
           => Assert.Equal(new double[] { 1, 2 },
@@ -353,9 +341,8 @@
           => Assert.Equal(new double[] { 1, 2 },
                           new Tensor(new float[][] { new float[] { 1f, 2f } }).Data);
 
-      // Found while going through the examples: only ONE level of a jagged array was unpacked,
-      // so double[][] worked but double[][][] failed with "invalid type on input array".
-      // And that is exactly the shape of sequence data ([sequence][step][feature]).
+      // Sequence data is [sequence][step][feature], so every level of a jagged array must be unpacked.
+      // guards: only one level used to be unpacked, so double[][] worked but double[][][] failed
       [Fact]
       public void ConvertArrayToTensor_accepts_triple_jagged()
       {
@@ -376,14 +363,9 @@
           => Assert.Equal(new double[] { 1, 2 },
                           new Tensor(new int[,] { { 1, 2 } }).Data);
 
-      // A ragged (irregular) array has no shape, so it CANNOT be turned into a tensor.
-      // Previously each type failed differently and none correctly: `double[][]` threw
-      // IndexOutOfRange from deep inside the copy, while `int[][]` and `float[][]` passed
-      // and produced a shape based on the FIRST ROW'S LENGTH — silently scrambling the data.
-      //
-      //   int[][] { {1,2}, {3,4,5}, {6} }  ->  shape [3,2], Data.Length = 6
-      //
-      // Six elements fit into 3x2, so not even the length gives it away.
+      // A ragged array has no shape, so every element type must reject it. Guards: int[][] and float[][]
+      // used to take the FIRST ROW'S length as the shape — { {1,2}, {3,4,5}, {6} } became [3,2], and
+      // since six elements fit 3x2, not even the length gave it away.
       [Theory]
       [InlineData("double")]
       [InlineData("int")]

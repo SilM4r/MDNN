@@ -202,8 +202,8 @@ public class CloneTests : GradientCheckTestBase
         var model = new NeuralNetwork([new Dense(4, new Tanh())], new Adam(0.01), new CrossEntropy(), seed: 5);
         model.Layers.SetInputShape(new[] { 3 });
 
-        // previously: copied, and the copy's generator started from the seed again — its output layer
-        // got the very numbers its hidden layer had been drawn from (the same weights, only scaled)
+        // a copy would restart the seeded generator, and its output layer would get the very numbers
+        // its hidden layer was drawn from (the same weights, only scaled) — so it is refused
         var ex = Assert.Throws<InvalidOperationException>(() => model.Clone());
         Assert.Contains("partly built", ex.Message);
     }
@@ -253,7 +253,7 @@ public class CloneTests : GradientCheckTestBase
         double weight = ((Dense)model.Layers.Output).Neurons[0].Weights[0];
         Assert.False(double.IsFinite(weight));
 
-        // previously: ArgumentException from the JSON serializer ("…cannot be written as valid JSON")
+        // guards: the JSON serializer used to reject the non-finite weights with an ArgumentException
         NeuralNetwork clone = model.Clone();
 
         Assert.Equal(weight, ((Dense)clone.Layers.Output).Neurons[0].Weights[0]);
@@ -275,7 +275,7 @@ public class CloneTests : GradientCheckTestBase
         cnn.Train.UpdateParams();
         clone.Train.UpdateParams();
 
-        // previously: the copy had no gradients, its UpdateParams did nothing
+        // guards: the copy used to have no gradients, so its UpdateParams did nothing
         Assert.Equal(LayersOf(cnn), LayersOf(clone));
     }
 

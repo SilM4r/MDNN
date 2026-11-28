@@ -92,7 +92,7 @@ public class RegularizationTests
         var model = new NeuralNetwork(new Dense(2, new Linear()), new SGD(0.1), new MSE(), seed: 3);
         model.Context.L2 = 0.5;
 
-        model.GetResults(x);                       // materialize the layers
+        model.GetResults(x);                       // build the layers
         var neurons = ((Dense)model.Layers.Layers[0]).Neurons;
         foreach (var n in neurons)
             n.SetParamsForTests(new double[] { 0.25, -0.75 }, 2.0);
@@ -131,11 +131,11 @@ public class RegularizationTests
         model.Layers.Add(new Dense(3, new Tanh()));
         model.Context.L2 = lambda;
 
-        model.GetResults(x);      // materialize the layers
+        model.GetResults(x);      // build the layers
 
         // Biases MUST be non-zero. They start at zero, so a wrong λ·bias term would also
-        // come out as zero and the test would pass a broken implementation — confirmed by
-        // a negative control, this hole really existed.
+        // come out as zero and the test would pass a broken implementation (a negative
+        // control confirmed it).
         var allNeurons = model.Layers.Layers.SelectMany(l => ((Dense)l).Neurons).ToList();
         for (int i = 0; i < allNeurons.Count; i++)
         {
@@ -274,8 +274,8 @@ public class RegularizationTests
         Assert.Null(outputLayer.DropoutMaskForTests);        // the output layer must NOT drop
     }
 
-    // Softmax normalizes across the whole layer, so a dropped neuron affects the other outputs
-    // and its weight gradient is NOT zero. Backward skipped it anyway (SkipSample) → a silently
+    // Softmax normalizes across the whole layer, so a dropped neuron still affects the other
+    // outputs and its weight gradient is NOT zero, while Backward skips dropped neurons → a silently
     // wrong gradient. Explicit dropout on a softmax layer is therefore an error; the global one skips it.
     [Fact]
     public void Dropout_on_softmax_layer_is_rejected_when_explicit()
@@ -387,8 +387,8 @@ public class RegularizationTests
     [Fact]
     public void Regularization_survives_save_and_load()
     {
-        // A silent killer of the same kind as the once-lost Conv activation: the model would be
-        // saved, loaded and further trained WITHOUT regularization — and nothing would report it.
+        // A lost setting would be silent: the model would be saved, loaded and further trained
+        // WITHOUT regularization, and nothing would report it.
         string path = Path.Combine(Path.GetTempPath(), $"mdnn_reg_{Guid.NewGuid():N}.json");
 
         try
@@ -399,7 +399,7 @@ public class RegularizationTests
             model.Context.L2 = 0.017;
             model.Context.Dropout = 0.4;
 
-            model.GetResults(new Tensor(new double[] { 0.5, -0.2 }));    // materialize the layers
+            model.GetResults(new Tensor(new double[] { 0.5, -0.2 }));    // build the layers
             model.SaveAsJson(path);
 
             var loaded = NeuralNetwork.LoadModel(path);
@@ -421,10 +421,9 @@ public class RegularizationTests
     [Fact]
     public void Manual_training_loop_behaves_like_Fit()
     {
-        // The README presents manual training as "Fit split into two steps".
-        // So it must produce the SAME result — and with dropout it briefly did not:
-        // Train.FeedForward called GetResults, which does not enable training mode, so the
-        // manual path silently ran WITHOUT dropout.
+        // The README presents manual training as "Fit split into two steps", so it must produce
+        // the SAME result, dropout included.
+        // guards: Train.FeedForward called GetResults (no training mode), so dropout was skipped.
         var x = new Tensor(new double[] { 0.5, -0.3, 0.8 });
         var target = new Tensor(new double[] { 0.2, -0.4 });
 

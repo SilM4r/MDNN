@@ -21,8 +21,7 @@ namespace MDNN.Activations
         /// <inheritdoc/>
         public override double Derivative(double value)
         {
-            // s(1-s) needs the sigmoid once, not twice — previously Math.Exp was computed 2×.
-            // The result is bit-identical, just half the cost.
+            // σ'(x) = σ(x)·(1 − σ(x)), so Math.Exp runs once per call.
             double s = Apply(value);
             return s * (1 - s);
         }

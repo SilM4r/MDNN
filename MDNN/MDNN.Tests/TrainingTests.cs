@@ -64,7 +64,7 @@
           var model = new NeuralNetwork(new Dense(1, new Linear()), new SGD(0.01), new MSE());
           model.Train.AutoSave = false;      // don't write a .json to disk
 
-          model.Train.SimpleTrainLoop(X, Y, 10);        // 10 < 100 → threw DivideByZeroException before the fix
+          model.Train.SimpleTrainLoop(X, Y, 10);        // guards: 10 epochs < 100 reports threw DivideByZeroException
       }
       
       [Fact]
@@ -110,15 +110,10 @@
       [Fact]
       public void Adam_bias_correction_follows_each_parameters_own_step()
       {
-          // The 1 − β^t correction is cached for the last t (during training all weights of
-          // a neuron share the same t). Here t alternates — parameter 0 is at step 3,
-          // parameter 1 at step 1 — and the cache must not mix them up: parameter 1 must get
-          // the FIRST-step correction.
-          //
-          // Expected values are computed independently from the formula (not by a second
-          // Adam instance — it would have the same bug), and the gradient varies: with a
-          // constant gradient the corrected step is always the same and a wrong correction
-          // would go unnoticed.
+          // The 1 − β^t correction is cached for the last t (in training all weights of a neuron
+          // share t). Here parameter 0 is at step 3 and parameter 1 at step 1, which must get the
+          // FIRST-step correction. Expected values come from the formula, not a second Adam (it would
+          // share the bug); the gradient varies, since a constant one would hide a wrong correction.
           const double lr = 0.05, b1 = 0.9, b2 = 0.999;
           double Expected(double[] grads)
           {
@@ -147,7 +142,7 @@
       public void Two_models_built_interleaved_are_independent()
       {
           // Build TWO models interleaved, with different architecture and loss.
-          // (Previously a shared static layersList made B infer its sizes from A; now it is per instance.)
+          // guards: a shared static layer list made B infer its sizes from A.
           var a = new NeuralNetwork(new Dense(1, new Linear()), new SGD(0.01), new MSE());
           var b = new NeuralNetwork(new Dense(3, new Softmax()), new Adam(0.01), new CrossEntropy());
           a.Layers.Add(new Dense(4, new Tanh()));   // A: 4 hidden neurons, SGD
@@ -159,7 +154,7 @@
           a.Train.Fit(new Tensor(new double[] { 0.5 }), new Tensor(new double[] { 1.0 }));
           b.Train.Fit(new Tensor(new double[] { 0.5, 0.3, 0.2 }), new Tensor(new double[] { 0.0, 1.0, 0.0 }));
 
-          // per-model optimizer: A has SGD, B has Adam (previously a shared static → they would clash)
+          // per-model optimizer: A has SGD, B has Adam
           Assert.IsType<SGD>(((Dense)a.Layers.Layers[0]).Neurons[0].Optimizer);
           Assert.IsType<Adam>(((Dense)b.Layers.Layers[0]).Neurons[0].Optimizer);
 
@@ -173,8 +168,8 @@
 
   public class EmptyMiniBatchTests : GradientCheckTestBase
   {
-      // Neuron.UpdateWeightsAndBias divided by mini_batch_size, which was 0 → 0/0 = NaN,
-      // silently spreading through the whole model.
+      // An update with no gradients collected must leave the weights finite.
+      // guards: dividing by a minibatch size of 0 gave 0/0 = NaN, which spread through the whole model.
       [Fact]
       public void UpdateParams_without_backprop_does_not_produce_NaN()
       {
@@ -191,9 +186,8 @@
 
   public class RepeatedTrainLoopTests : GradientCheckTestBase
   {
-      // ConsoleController held a static _time / _lastEpochInfo. On the second TrainLoop
-      // pastEpochs came out as 0 → (subTime * n) / 0 → OverflowException.
       // Running several models in one process must work (e.g. an AutoML runner).
+      // guards: static timing state in ConsoleController made the second TrainLoop throw OverflowException.
       [Fact]
       public void Two_train_loops_in_one_process_do_not_throw()
       {
@@ -219,8 +213,8 @@
           }
       }
 
-      // The clamp in Train.PreparationForTrainLoop used to write into the PUBLIC field,
-      // permanently overwriting the user's setting.
+      // The report count is clamped to the epoch count for one run only; the user's setting stays.
+      // guards: the clamp in Train.PreparationForTrainLoop overwrote the public setting.
       [Fact]
       public void NumberOfShowEpochInConsole_survives_training()
       {
@@ -251,9 +245,8 @@
 
   public class DivergenceTests : GradientCheckTestBase
   {
-      // On a NaN loss the library used to call Environment.Exit(0) — killing the host
-      // process, with exit code 0 = "success" no less. The caller had no chance to react.
-      // (This test could not even be written against the old version: Exit would kill the test runner.)
+      // A NaN loss must throw, not end the process: the caller has to be able to react.
+      // guards: the library called Environment.Exit(0), killing the host with a "success" exit code.
       private static (double[][] X, double[][] Y) Data()
       {
           var X = new double[20][];
@@ -292,8 +285,8 @@
       [Fact]
       public void SimpleTrainLoop_on_divergence_throws_too()
       {
-          // previously this was just Console.WriteLine + return → the caller could not tell
-          // "training finished" from "it blew up in the first epoch"
+          // the caller must be able to tell "training finished" from "it blew up in the first epoch"
+          // guards: this only printed a message and returned
           var (X, Y) = Data();
           var model = DivergingModel();
 
@@ -360,9 +353,9 @@
       }
 
       // Restoring the best model at the end of TrainLoop must not depend on the final test.
-      // It used to be inside `if (TestAfterTraining)`, so with the test disabled the model
-      // kept the last epoch. Noisy data + a large learning rate → valid loss starts rising
-      // after a few epochs and early stopping ends on a worse model than the best one.
+      // guards: the restore sat inside `if (TestAfterTraining)`.
+      // Noisy data + a large learning rate → valid loss starts rising after a few epochs and
+      // early stopping ends on a worse model than the best one.
       [Theory]
       [InlineData(true)]
       [InlineData(false)]
@@ -449,8 +442,7 @@
       [Fact]
       public void Epoch_counter_counts_epochs_not_optimizer_steps()
       {
-          // UpdateParams() used to increment the epoch counter, and it came out the same because
-          // each "epoch" was a single step. Now the two must differ.
+          // guards: UpdateParams() incremented the epoch counter, which held only while an epoch was one step.
           var (X, Y) = Data(20);
           var model = Quiet();
 
@@ -477,14 +469,11 @@
           Assert.Equal(5ul, model.Train.OptimizerSteps);
       }
 
-      // The core property: in one epoch the model must see EVERY training sample EXACTLY ONCE.
-      // Samples used to be drawn with replacement, so some were never seen and others several times.
-      //
-      // Proof without computing gradients by hand: one epoch with batch = whole train set
-      // (i.e. one optimizer step) must equal a manual Fit over all samples exactly once
-      // + one UpdateParams. Gradients are SUMMED within a batch, so the order inside the
-      // batch does not matter. If the loop skipped or duplicated a sample, the sum would
-      // not match.
+      // The core property: in one epoch the model must see EVERY training sample EXACTLY ONCE,
+      // not drawn with replacement. Proof without computing gradients by hand: one epoch with
+      // batch = whole train set (one optimizer step) must equal a manual Fit over every sample once
+      // + one UpdateParams. Gradients are SUMMED within a batch, so the order does not matter, but
+      // a skipped or duplicated sample changes the sum.
       [Fact]
       public void One_epoch_equals_seeing_every_sample_exactly_once()
       {
@@ -525,7 +514,7 @@
       [Fact]
       public void Zero_batch_size_is_rejected()
       {
-          // zero used to silently skip training; with batched epochs "start += 0" would loop forever
+          // with batched epochs a zero batch size would loop forever ("start += 0")
           var (X, Y) = Data(20);
 
           Assert.Throws<ArgumentException>(() => Quiet().Train.TrainLoop(X, Y, 5, 0));
@@ -550,14 +539,13 @@
   }
 
   // ==========================================================================================
-  //  Bugs found while going through the examples (2026-08-11) — both were old bugs, not regressions
+  //  Small datasets, target size, sequence scoring
   // ==========================================================================================
 
   public class SmallDatasetTests : GradientCheckTestBase
   {
-      // The split computed (int)(n * 0.15), which is ZERO for n < 7 → Slice(x, 0) threw
-      // "Invalid slice range!". So any dataset smaller than 7 samples crashed TrainLoop.
-      // It surfaced while verifying the README example, which has 4 samples.
+      // Validation and test sets must not be empty even for a handful of samples (the README has 4).
+      // guards: (int)(n * 0.15) is ZERO for n < 7, so TrainLoop crashed on "Invalid slice range!".
       [Theory]
       [InlineData(3)]
       [InlineData(4)]
@@ -619,10 +607,9 @@
 
   public class TargetSizeMismatchTests : GradientCheckTestBase
   {
-      // When the target had fewer values than the output layer has neurons, an
-      // IndexOutOfRangeException was thrown from deep inside the gradient code — the cause was
-      // impossible to tell from it. Also found in the examples: the README has `new Dense(3)`
-      // and a reader can easily pass a scalar target.
+      // A target shorter than the output layer must fail with a clear message, not an
+      // IndexOutOfRangeException from deep inside the gradient code. Easy to hit: the README has
+      // `new Dense(3)` and a reader can pass a scalar target.
       [Fact]
       public void Mismatched_target_size_gives_a_clear_error()
       {
@@ -639,9 +626,8 @@
 
   public class SequenceScoreTests : GradientCheckTestBase
   {
-      // In the sequence branch maxScore grew by the number of output NEURONS while score
-      // grew by 1 per timestep → the score/maxScore ratio was meaningless. The non-sequence
-      // branch had it right.
+      // maxScore must count timesteps like the score does; counting output NEURONS makes the
+      // score/maxScore ratio meaningless.
       [Fact]
       public void Sequential_test_counts_timesteps_not_output_neurons()
       {
@@ -654,7 +640,7 @@
 
           (int score, int maxScore) = model.Train.Evaluate(inputs, targets, showInConsole: false);
 
-          Assert.Equal(6, maxScore);          // 2 sequences × 3 steps; previously 12 (× 2 neurons)
+          Assert.Equal(6, maxScore);          // 2 sequences × 3 steps, not × 2 neurons
           Assert.InRange(score, 0, maxScore); // score must not exceed the maximum
       }
   }

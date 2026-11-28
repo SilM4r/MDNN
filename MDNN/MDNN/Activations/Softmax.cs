@@ -20,10 +20,8 @@ namespace MDNN.Activations
             return value;
         }
 
-        // Softmax has no per-element derivative — output s_i depends on ALL inputs.
-        // Previously this returned the Jacobian diagonal via a stateful counter advanced on every
-        // call: wrong math, dependence on call order and a race in a parallel backward pass.
-        // Backward for softmax goes exclusively through BackwardForLayer.
+        // Throws rather than returning the Jacobian diagonal: s_i depends on ALL inputs, so any
+        // per-element value would be wrong math. Backward goes only through BackwardForLayer.
         /// <summary>
         /// Not supported: softmax has no per-element derivative. Use <see cref="BackwardForLayer"/>.
         /// </summary>
@@ -37,8 +35,8 @@ namespace MDNN.Activations
 
         // ∂L/∂z_i = Σ_j g_j · J[j,i],  where J[j,i] = s_j·(δ_ji − s_i)
         //         = s_i · (g_i − Σ_j g_j·s_j)
-        // The Jacobian is never materialized — a single dot product suffices, so it is
-        // O(n) instead of O(n²) with no matrix allocation.
+        // The Jacobian matrix is never formed — one dot product suffices: O(n) instead of O(n²),
+        // with no matrix allocation.
         /// <inheritdoc/>
         public override double[] BackwardForLayer(double[] rawOutput, double[] gradFromAbove)
         {

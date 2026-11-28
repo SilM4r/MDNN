@@ -7,7 +7,6 @@ namespace MDNN.Activations
     /// </summary>
     public class Linear : ElementwiseActivationFunction
     {
-        // public override string Name => "Linear";
         /// <inheritdoc/>
         public override string Name
         {

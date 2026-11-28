@@ -23,16 +23,13 @@ namespace MDNN
         }
 
 
-        // The neuron's state can be READ from outside (inspecting weights, outputs… to learn
-        // how the network computes), but only the library writes to it. Previously these were
-        // public fields, and setting e.g. `inputs` or `optimizer` out of the order the layer
-        // expects silently gave a wrong computation.
-        //
-        // Output and inputs are from the LAST pass through the neuron.
+        // The state can be READ from outside (to inspect how the network computes), but only the
+        // library writes it: the layer sets inputs, outputs and the optimizer in a fixed order,
+        // and a write out of that order would silently give a wrong computation.
         /// <summary>Output of the last forward pass (after activation).</summary>
         public double Output { get; internal set; }
         /// <summary>Output of the last forward pass before activation (w · x + b).</summary>
-        public double RawOutput { get; internal set; }   // before activation (w · x + b)
+        public double RawOutput { get; internal set; }
         /// <summary>Inputs of the last forward pass.</summary>
         public double[] Inputs { get; internal set; }
 
@@ -45,21 +42,18 @@ namespace MDNN
         private double bias;
 
         internal double[] gradientsW;
-        // internal for the parity tests against PyTorch — without reading the bias gradient
-        // only the weight gradients could be compared. The public API stays unchanged.
+        // internal so the parity tests against PyTorch can compare the bias gradient too.
         internal double gradientsB;
 
         private int mini_batch_size = 0;
 
-        // `random` = randomness source for weight initialization. The layer passes it from its
-        // NetworkContext (for seed reproducibility); null = a standalone neuron without a model,
-        // falling back to the shared global generator.
         /// <summary>
         /// Creates a neuron with randomly initialized weights (uniform in ±√(6 / inputs)) and zero bias.
         /// </summary>
         /// <param name="numberOfInputs">Number of inputs (= number of weights).</param>
         /// <param name="activation">Activation function.</param>
-        /// <param name="random">Random source for initialization; <c>null</c> = the global generator.</param>
+        /// <param name="random">Random source for initialization (a layer passes its model's
+        /// generator, so a seeded model is reproducible); <c>null</c> = the global generator.</param>
         public Neuron(int numberOfInputs, ActivationFunction activation, Random? random = null)
         {
             Random rnd = random ?? GeneralNeuralNetworkSettings.Random;
@@ -70,7 +64,7 @@ namespace MDNN
 
             Output = 0;
 
-            // the limit is the same for all weights, so it is computed once outside the loop
+            // He-uniform limit √(6 / fan-in), suited to ReLU-like activations.
             double limit = numberOfInputs > 0 ? Math.Sqrt(6.0 / numberOfInputs) : 0;
 
             for (int i = 0; i < numberOfInputs; i++)
@@ -142,11 +136,9 @@ namespace MDNN
             Optimizer = preparedOptimizer;
         }
 
-        // Sets specific weights and bias from outside. Needed for the parity tests against
-        // PyTorch: both sides must start from BIT-identical parameters, otherwise the tests would
-        // compare random initialization, not the computation. `Weights` is public but read-only
-        // (it returns the array, so it could be mutated element by element) and `Bias` is a
-        // scalar without a setter — this handles both in one place.
+        // For the parity tests against PyTorch: both sides must start from BIT-identical
+        // parameters, otherwise the tests would compare the random initialization, not the
+        // computation. `Bias` has no setter, so weights and bias are set here in one place.
         internal void SetParamsForTests(double[] newWeights, double newBias)
         {
             if (newWeights.Length != weights.Length)
@@ -165,17 +157,10 @@ namespace MDNN
         {
             Inputs = values;
 
-            // Dot product w · x. Two things, both for speed:
-            //
-            // 1) It sums into LOCAL variables, and RawOutput is assigned only once at the end.
-            //    Accumulating into a property/field of the object would mean a memory write on
-            //    every iteration; a local sum stays in a register (measured: 3.75× faster).
-            //
-            // 2) Four independent sums instead of one. With a single sum each addition waits for
-            //    the previous one (floating-point addition has a latency of several cycles), so the
-            //    CPU stalls. Four chains run in parallel (measured: 2.45× faster; SIMD adds nothing
-            //    on top). Mathematically it is the same sum in a different order — so the result may
-            //    differ in the last bit (~1e-16) from left-to-right summation.
+            // w · x into LOCAL sums (a register, not a field write per iteration: measured 3.75×),
+            // four independent ones so the FP-add latency overlaps (measured 2.45×; SIMD adds
+            // nothing on top). The summation order differs from left-to-right, so the last bit
+            // (~1e-16) may differ.
             double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
             int i = 0;
             for (; i <= values.Length - 4; i += 4)
@@ -201,11 +186,10 @@ namespace MDNN
         // ---------------------------------------------------------------- replicas
         //
         // Replica for data-parallel training (Train.Workers > 1). It SHARES the weight array with
-        // the original — during a batch the weights are only read; they are changed by the
-        // original's UpdateParams after the batch, when the replicas are idle. So weights need not
-        // be copied between batches. The replica owns everything that changes during a pass:
-        // gradients, the batch counter, inputs and outputs. The bias is a scalar and cannot be
-        // shared — SyncBiasFrom copies it before each batch.
+        // the original: during a batch the weights are only read, and the original's UpdateParams
+        // changes them after the batch, when the replicas are idle. The replica owns everything
+        // that changes during a pass: gradients, the batch counter, inputs and outputs. The bias
+        // is a scalar and cannot be shared — SyncBiasFrom copies it before each batch.
         internal Neuron CreateReplica()
         {
             Neuron replica = (Neuron)MemberwiseClone();
@@ -274,11 +258,9 @@ namespace MDNN
             mini_batch_size++;
         }
 
-        // RTRL: parameter gradient = immediate gradient from above (gImm) × that parameter's sensitivity.
-        // sensW[i] = ∂h/∂Weights[i], sensB = ∂h/∂bias (both kept and advanced by the RNN layer).
         /// <summary>
         /// RTRL gradient accumulation for one time step: adds <paramref name="gImm"/> × sensitivity
-        /// to each parameter's gradient.
+        /// to each parameter's gradient. Used by the RNN layer, which keeps and advances the sensitivities.
         /// </summary>
         /// <param name="gImm">Immediate gradient ∂L/∂h from above.</param>
         /// <param name="sensW">Sensitivities ∂h/∂Weights[i].</param>
@@ -294,7 +276,6 @@ namespace MDNN
             mini_batch_size++;
         }
 
-        // weightDecay = L2 coefficient. The layer takes it from NetworkContext.L2; 0 = off.
         /// <summary>
         /// Applies the accumulated (batch-averaged) gradients through the optimizer and resets them.
         /// Does nothing if no gradients were accumulated.
@@ -302,8 +283,8 @@ namespace MDNN
         /// <param name="weightDecay">L2 regularization coefficient (not applied to the bias); 0 = off.</param>
         public void UpdateWeightsAndBias(double weightDecay = 0)
         {
-            // An empty batch is a legitimate state (UpdateParams without a preceding backprop).
-            // Without this it divided by zero → 0/0 = NaN → silently the whole model became NaN.
+            // An empty batch is legitimate (UpdateParams without a preceding backprop); dividing
+            // by zero would give 0/0 = NaN and silently turn the whole model into NaN.
             if (mini_batch_size == 0)
             {
                 return;
@@ -329,9 +310,6 @@ namespace MDNN
             ResetGradients();
         }
 
-        // `randomSource`: same logic as in the constructor — if the caller does not supply one,
-        // the global generator is used. (The neuron itself cannot see the Context, so whoever
-        // runs the mutation must pass it in.)
         /// <summary>
         /// Randomly perturbs the weights (e.g. for evolutionary training): each weight changes with
         /// probability <paramref name="chanceOfMutation"/> % by a random relative amount
@@ -339,7 +317,8 @@ namespace MDNN
         /// </summary>
         /// <param name="chanceOfMutation">Chance (0–100) that a given weight is mutated.</param>
         /// <param name="percentMutation">Width of the relative change range, in percent.</param>
-        /// <param name="randomSource">Random source; <c>null</c> = the global generator.</param>
+        /// <param name="randomSource">Random source; <c>null</c> = the global generator (the neuron
+        /// cannot see its model, so pass the model's generator for a reproducible run).</param>
         public void MutateParams(int chanceOfMutation, int percentMutation, Random? randomSource = null)
         {
             Random random = randomSource ?? GeneralNeuralNetworkSettings.Random;
@@ -349,14 +328,12 @@ namespace MDNN
                 int randomValueBetween0And100 = random.Next(101);
                 if (randomValueBetween0And100 < chanceOfMutation)
                 {
-                    // The range is -percentage/2 to +percentage/2
                     double minPercentage = -percentMutation / 100.0 / 2.0;
                     double maxPercentage = percentMutation / 100.0 / 2.0;
 
-                    // Random value between minPercentage and maxPercentage
                     double randomPercentage = minPercentage + (random.NextDouble() * (maxPercentage - minPercentage));
 
-                    // Change the weight by that random percentage
+                    // Relative change, so a zero weight never mutates.
                     Weights[i] += Weights[i] * randomPercentage;
                 }
             }

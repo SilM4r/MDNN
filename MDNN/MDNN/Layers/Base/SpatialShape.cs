@@ -5,15 +5,8 @@ namespace MDNN.Layers
     /// that work spatially (<see cref="MDNN.Layers.Conv"/>, <see cref="MDNN.Layers.MaxPool"/>).
     /// </summary>
     /// <remarks>
-    /// Why it has its own place: this logic used to be written TWICE in each of those layers —
-    /// once when wiring the chain and once in <c>FeedForward</c> (every pass) —
-    /// and the two copies disagreed. Wiring handled rank 1 and 3, forward also rank 2.
-    /// A model with Conv or MaxPool as the first layer and a <c>double[h,w]</c> input therefore
-    /// could not be built at all: it hit <c>throw new Exception()</c> with no message.
-    ///
-    /// With normalization in one place the two paths cannot diverge. Duplicated code paths
-    /// drifting apart is a pattern that has bitten this library three more times (async backward
-    /// without dropout, FitAsync without IsTraining, Train.FeedForward without IsTraining).
+    /// One place for both callers — wiring the chain and <c>FeedForward</c> on every pass — so the
+    /// two cannot disagree about which shapes a layer accepts.
     /// </remarks>
     internal static class SpatialShape
     {
@@ -48,10 +41,10 @@ namespace MDNN.Layers
 
         /// <summary>Factorizes a flat vector length into 2D.</summary>
         /// <remarks>
-        /// ⚠️ This is a GUESS, not information: 784 gives 28×28, but 600 gives 25×24 even though
+        /// This is a GUESS, not information: 784 gives 28×28, but 600 gives 25×24 even though
         /// the user may have meant 20×30, and RGB 28×28×3 (2352) is factorized as 49×48.
-        /// The behaviour is DELIBERATELY kept unchanged — the proper fix is an API to declare
-        /// the input shape explicitly, not smarter guessing.
+        /// Deliberately not made smarter — the proper fix is an API to declare the input shape
+        /// explicitly, not better guessing.
         /// </remarks>
         public static (int rows, int cols) Factorize(int count, string layerName)
         {
@@ -75,11 +68,10 @@ namespace MDNN.Layers
         /// and returns it normalized.</summary>
         /// <remarks>
         /// A layer is built once — on the first pass, left to right through the whole chain — and
-        /// its shapes are fixed from then on. The layer preallocates its input buffer from them, but the copy
-        /// loop in <c>FeedForward</c> used to follow the shape of the INCOMING tensor. A smaller input
-        /// overwrote only its corner and the rest of the buffer kept the previous sample, silently
-        /// returning stale numbers; a larger input crashed with <c>IndexOutOfRange</c> deep in the
-        /// loop, without mentioning shapes.
+        /// its shapes are fixed from then on; it preallocates its input buffer from them. Without this
+        /// check a smaller input would overwrite only its corner and the rest of the buffer would keep
+        /// the previous sample (silently stale numbers), and a larger one would crash with
+        /// <c>IndexOutOfRange</c> deep in the copy loop, without mentioning shapes.
         /// </remarks>
         public static int[] RequireBuiltShape(int[] incoming, int[] built, string layerName)
         {

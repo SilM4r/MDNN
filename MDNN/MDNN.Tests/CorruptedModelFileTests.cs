@@ -11,11 +11,8 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// A model file with a required field missing must fail with a clear
-/// <see cref="ModelFileCorruptedException"/> that names the field.
-///
-/// Previously the nullable fields of the export classes were used as if always present, so a
-/// corrupted file crashed with a NullReferenceException deep inside a layer constructor, with no
-/// hint of what was missing. The checksum does not catch this for the old format (v0, no
+/// <see cref="ModelFileCorruptedException"/> that names the field, not a NullReferenceException deep
+/// inside a layer constructor. The checksum does not catch this for the old format (v0, no
 /// envelope), nor when someone edits the file and recomputes the checksum.
 /// </summary>
 public class CorruptedModelFileTests
@@ -64,9 +61,8 @@ public class CorruptedModelFileTests
         AssertCorrupted(model, section);
     }
 
-    // Previously only the presence of the fields was checked: "Kernel": [[]] crashed with
-    // IndexOutOfRange in the Conv constructor, and kernels with a different channel count than the
-    // input loaded fine and failed deep in forward or update.
+    // Presence alone is not enough: kernels whose shape does not match the input must be rejected at
+    // load, not fail deep in forward or update. Guards: "Kernel": [[]] used to throw IndexOutOfRange.
     [Theory]
     [InlineData("empty kernel")]
     [InlineData("channels")]
@@ -89,8 +85,8 @@ public class CorruptedModelFileTests
         Assert.Throws<ModelFileCorruptedException>(() => target.LoadWeightsFromString(model.ToJsonString()));
     }
 
-    // Previously a null neuron or "Weights": null crashed with NullReferenceException — both when
-    // loading into existing layers (CanImport) and when building new ones from the file.
+    // Both load paths are checked: into existing layers (CanImport) and building new ones from the
+    // file. Guards: a null neuron or "Weights": null used to throw NullReferenceException.
     [Theory]
     [InlineData("null weights")]
     [InlineData("null neuron")]

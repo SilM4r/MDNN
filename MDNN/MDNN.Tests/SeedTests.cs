@@ -15,10 +15,9 @@
 
   public class SeedReproducibilityTests : GradientCheckTestBase
   {
-      // There used to be THREE independent sources of randomness and none could be set:
-      // GeneralNeuralNetworkSettings.Random (weights), Train._rnd (sample selection),
-      // Random.Shared (ShuffleTensor). The same experiment could not be run twice, which is
-      // a prerequisite for fairly comparing two candidates (e.g. in an AutoML runner).
+      // Weights, sample selection and shuffling must all follow the seed: running the same
+      // experiment twice is a prerequisite for fairly comparing two candidates (e.g. in an AutoML runner).
+      // guards: they drew from three separate generators, none of which could be seeded.
       private static (double[][] X, double[][] Y) Data(int n)
       {
           var X = new double[n][];
@@ -178,10 +177,9 @@
       [Fact]
       public void Seed_can_still_be_set_after_adding_layers()
       {
-          // Materialization happens in a single pass, so Add() draws NOTHING; it only wires shapes.
-          // The window for setting the seed is therefore much wider than before: anywhere before
-          // the first forward pass. (Previously Add() drew the output layer's weights and a seed set
-          // afterwards no longer reached it → the model was only PARTIALLY reproducible.)
+          // All layers are built in one pass on the first forward, so Add() draws NOTHING and the
+          // seed can be set anywhere before that pass.
+          // guards: Add() drew the output layer's weights, so a later seed made the model only PARTLY reproducible.
           NeuralNetwork Build()
           {
               var m = new NeuralNetwork(new Dense(2, new Linear()), new SGD(0.01), new MSE());
@@ -199,7 +197,7 @@
       [Fact]
       public void Setting_seed_after_weights_were_drawn_throws()
       {
-          // The guard still applies; it just moved to where values are actually drawn: after the first forward.
+          // Once the first forward has drawn the weights, a new seed could no longer reproduce them.
           var model = new NeuralNetwork(new Dense(2, new Linear()), new SGD(0.01), new MSE());
           model.Layers.Add(new Dense(3, new ReLU()));
           model.GetResults(new Tensor(new double[] { 1, 1 }));   // values are drawn here
@@ -238,14 +236,9 @@
           finally { try { System.IO.File.Delete(path + ".json"); } catch { } }
       }
 
-      // ------------------------------------------------------------------------------
-      // This used to be a KNOWN LIMITATION with Assert.NotEqual: a seed only held for a model
-      // assembled the same way, because Build materialized parameters during assembly and the
-      // draw order depended on the call history (Add/Insert), not on the resulting architecture.
-      //
-      // Since materialization was unified into a single pass this no longer holds,
-      // so the test is FLIPPED to Assert.Equal, exactly as that comment asked for.
-      // ------------------------------------------------------------------------------
+      // The draw order depends only on the resulting architecture, not on the call history
+      // (Add/Insert), because all layers are built in one pass on the first forward.
+      // guards: building during assembly made a seed hold only for a model assembled the same way.
       [Fact]
       public void Seed_survives_different_assembly_order()
       {
@@ -277,7 +270,7 @@
                   ((Dense)a.Layers.Layers[i]).Neurons.Count,
                   ((Dense)b.Layers.Layers[i]).Neurons.Count);
 
-          // …and now also the same weights, in ALL layers
+          // …and the same weights, in ALL layers
           for (int i = 0; i < a.Layers.Layers.Count; i++)
               Assert.Equal(
                   ((Dense)a.Layers.Layers[i]).Neurons[0].Weights,

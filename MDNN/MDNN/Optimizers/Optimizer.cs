@@ -7,16 +7,23 @@ namespace MDNN.Optimizers
     /// Base class for optimizers that update parameters from their gradients.
     /// </summary>
     /// <remarks>
-    /// Each neuron (and each Conv layer) holds its own instance, because the optimizer state is per parameter.
+    /// The instance given to the model is a prototype: each neuron (and each Conv layer) gets its own
+    /// instance from <see cref="CreateFresh"/>, because the optimizer state is per parameter.
+    /// A custom optimizer overrides <see cref="Name"/>, <see cref="Hyperparameters"/>, <see cref="Update"/>
+    /// and <see cref="CreateFresh"/>; one with state also <see cref="EnsureCapacity"/>,
+    /// <see cref="ExportState"/> and <see cref="ImportState"/>. On load it is restored by <see cref="Name"/>:
+    /// pass an instance to <c>NeuralNetwork.LoadModel(path, optimizer: ...)</c>.
     /// </remarks>
     public abstract class Optimizer
     {
         /// <summary>
-        /// Name used in the model file; built-in optimizers are reconstructed from it on load.
+        /// Name stored in the model file. Built-in optimizers are recreated from it on load; a custom one
+        /// must match the name of the instance passed to <c>LoadModel</c>.
         /// </summary>
         public abstract string Name { get; }
         /// <summary>
-        /// Hyperparameters saved to the model file (e.g. learning rate).
+        /// Hyperparameters saved to the model file (e.g. learning rate). Built-in optimizers are recreated
+        /// from them on load; for a custom one they are only stored, the instance passed to <c>LoadModel</c> is used.
         /// </summary>
         public abstract double[] Hyperparameters { get; }
         /// <summary>
@@ -24,30 +31,34 @@ namespace MDNN.Optimizers
         /// </summary>
         /// <param name="w">Current parameter value.</param>
         /// <param name="gradient">Gradient of the loss with respect to the parameter.</param>
-        /// <param name="paramIndex">Index of the parameter within this optimizer's state.</param>
+        /// <param name="paramIndex">
+        /// Index of the parameter within this optimizer's state; the same parameter always has the same index
+        /// (for a neuron: its weights, then the bias).
+        /// </param>
         public abstract double Update(double w, double gradient, int paramIndex);
 
-        // The layer calls it before a batch of Update calls, because only the layer knows how many
-        // parameters it has — otherwise the state would grow one weight at a time (reallocating per
-        // weight = quadratic on the first batch). Existing state is kept.
+        // Called by the layer, because only the layer knows how many parameters it has — otherwise the
+        // state would grow one weight at a time (reallocating per weight = quadratic on the first batch).
         /// <summary>
-        /// Prepares state for parameters <c>0..parameterCount-1</c> ahead of time.
+        /// Prepares state for parameters <c>0..parameterCount-1</c>; called before each round of
+        /// <see cref="Update"/> calls. Existing state must be kept.
         /// The default does nothing (for stateless optimizers such as SGD).
         /// </summary>
         public virtual void EnsureCapacity(int parameterCount) { }
 
-        // Abstract on purpose. A default implementation via MemberwiseClone would be a shallow copy,
-        // so clones would share the state arrays (Adam's moments) — a silent bug guarded by the test
-        // Two_models_with_adam_do_not_share_momentum. The optimizer itself knows how to build itself.
+        // Abstract on purpose: a default via MemberwiseClone would be a shallow copy, so clones would
+        // silently share the state arrays (Adam's moments); guarded by Two_models_with_adam_do_not_share_momentum.
         /// <summary>
         /// Creates a new instance of the same optimizer: same hyperparameters, EMPTY state.
+        /// It must not share any state arrays with this instance.
         /// </summary>
         public abstract Optimizer CreateFresh();
 
         // Without it a loaded model restarts from zero — Adam has zeroed moments and step 0, so the
         // first steps after loading are as large as at the start of training and resuming is not smooth.
         /// <summary>
-        /// Exports the optimizer state for saving: named arrays (for Adam "m", "v", "t"), one value per parameter.
+        /// Exports the optimizer state for saving: named arrays (for Adam "m", "v", "t"), one value per
+        /// parameter, indexed like <c>paramIndex</c> of <see cref="Update"/>.
         /// </summary>
         /// <returns>
         /// The state, or <c>null</c> if the optimizer has no state (SGD) or cannot save it
@@ -56,7 +67,9 @@ namespace MDNN.Optimizers
         public virtual Dictionary<string, double[]>? ExportState() => null;
 
         /// <summary>
-        /// Counterpart of <see cref="ExportState"/>. Receives a COPY of the arrays, so it may keep them.
+        /// Counterpart of <see cref="ExportState"/>: restores the saved state into a fresh instance from
+        /// <see cref="CreateFresh"/>. Receives a COPY of the arrays, so it may keep them;
+        /// <see cref="RequireState"/> validates them.
         /// </summary>
         public virtual void ImportState(Dictionary<string, double[]> state) { }
 

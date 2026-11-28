@@ -10,11 +10,9 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// `new Tensor(array)` must produce the correct shape for every input the library accepts.
-///
-/// Previously the constructor took the shape from `Rank`, which is always 1 for a jagged array:
-/// `double[4][4][1]` became Shape [4] over 16 elements. Shape and data diverged, and layers that
-/// read the flat data according to the shape computed garbage: Conv without an error, Dense with
-/// IndexOutOfRange. Only the old `ConvertArrayToTensor` got it right.
+/// `Rank` of a jagged array is always 1, so its shape must come from the nesting: `double[4][4][1]`
+/// is [4, 4, 1], not [4] over 16 elements. A shape that disagrees with the data makes layers that
+/// read the flat data by shape compute garbage (Conv without an error, Dense with IndexOutOfRange).
 /// </summary>
 public class TensorConstructionTests
 {
@@ -91,7 +89,7 @@ public class TensorConstructionTests
     [Fact]
     public void Unsupported_element_type_is_rejected_with_a_clear_exception()
     {
-        // Previously a FormatException from Convert.ToDouble("a"), only on the first read of .Data.
+        // in the constructor, not as a FormatException from Convert.ToDouble on the first read of .Data
         Assert.Throws<ArgumentException>(() => new Tensor(new string[] { "a" }));
     }
 

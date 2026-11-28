@@ -43,6 +43,7 @@
       public static double RelErr(double a, double b)
           => Math.Abs(a - b) / (Math.Abs(a) + Math.Abs(b) + 1e-12);
       
+      // numerical Jacobian entry ∂softmax(z)_i / ∂z_k (softmax is not elementwise)
       public static double NumJac(Softmax sm, double[] z, int i, int k, double eps = 1e-5)
       {
           var zp = (double[])z.Clone(); zp[k] += eps;

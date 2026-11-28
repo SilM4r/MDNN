@@ -9,12 +9,9 @@ using MDNN.Losses;
 namespace MDNN.Tests;
 
 /// <summary>
-/// How many dimensions a dataset for <c>TrainLoop</c> may have.
-///
-/// A sample has at most 3 dimensions ([h, w, c] for Conv), so outside sequence mode a dataset
-/// is at most 4D, and at most 5D in sequence mode. Previously the check already rejected 4D:
-/// images with channels [n, h, w, c] (exactly what Conv takes) could not be trained through
-/// TrainLoop, and the only workaround was to flatten them to [n, h·w·c].
+/// How many dimensions a dataset for <c>TrainLoop</c> may have. A sample has at most 3 dimensions
+/// ([h, w, c] for Conv), so a dataset is at most 4D outside sequence mode and at most 5D in it.
+/// Images with channels [n, h, w, c] — exactly what Conv takes — must train without flattening.
 /// </summary>
 public class DatasetShapeTests
 {

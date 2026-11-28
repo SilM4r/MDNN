@@ -1,17 +1,14 @@
-// Namespace `MDNN` (root) even though the file lives in Exceptions/ — same reason as for
-// TrainingDivergedException: the folder is for our organization, the namespace is the caller's API.
+// Namespace `MDNN` (root), not the folder's — see TrainingDivergedException.
 namespace MDNN
 {
-    // NOTE on meaning: the checksum proves INTEGRITY, not AUTHENTICITY. It detects a truncated
-    // or damaged file, a transfer error, a manual typo in the JSON. It does NOT detect deliberate
-    // tampering — whoever edits the file can recompute the hash, the algorithm is public.
-    // That would need an HMAC with a secret key or a signature, which only makes sense when the
-    // key is out of reach of whoever the model is being protected from.
+    // Detecting tampering would need an HMAC with a secret key or a signature, which only makes sense
+    // when the key is out of reach of whoever the model is being protected from.
     /// <summary>
     /// Thrown when a model file does not match its checksum or is otherwise unusable.
     /// </summary>
     /// <remarks>
-    /// The checksum proves integrity, not authenticity: it does not protect against deliberate tampering.
+    /// The checksum proves integrity, not authenticity: it detects a truncated or damaged file or a
+    /// manual typo in the JSON, but not deliberate tampering — whoever edits the file can recompute it.
     /// </remarks>
     public class ModelFileCorruptedException : Exception
     {
