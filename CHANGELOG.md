@@ -5,7 +5,7 @@
 Layers are now built from their description once the model knows the shape of the data, the model
 can create its output layer from the targets, and models and layers can be copied. Several silent
 failures became exceptions with an explanation. Models saved by 2.0.0 load and give the same results
-(checked bit for bit by the tests).
+(checked by the tests to within the rounding of the platform's math library).
 
 ### Upgrading from 2.0.0
 
