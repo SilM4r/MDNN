@@ -14,11 +14,9 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// The optimizer state is saved with the model, so training can be interrupted and resumed seamlessly.
-///
-/// Previously the file only held the optimizer's name and hyperparameters. A loaded model started
-/// Adam from scratch (zeroed moments, step 0), so the first steps after loading were as large as at
-/// the start of training. The main contract now: N steps → save → load → M steps gives BIT FOR BIT
-/// the same result as N + M uninterrupted steps.
+/// The main contract: N steps → save → load → M steps gives BIT FOR BIT the same result as N + M
+/// uninterrupted steps. Without the state a loaded Adam starts from zeroed moments at step 0, and
+/// its first steps after loading are as large as at the start of training.
 /// </summary>
 public class OptimizerSaveTests
 {
@@ -150,7 +148,7 @@ public class OptimizerSaveTests
         Assert.True(withoutState.Length * 2 < withState.Length,
             $"without state {withoutState.Length} chars, with state {withState.Length}");
 
-        // Without state this is exactly the old behaviour: resuming is NOT seamless.
+        // Without the state, resuming is NOT seamless.
         var resumed = SaveAndLoad(first, includeState: false);
         Steps(resumed, X.Skip(8).Concat(X.Take(8)).ToArray(), T.Skip(8).Concat(T.Take(8)).ToArray(), 6);
         Assert.NotEqual(Parameters(reference), Parameters(resumed));
@@ -171,8 +169,7 @@ public class OptimizerSaveTests
     [Fact]
     public void Changing_the_context_optimizer_reaches_every_layer()
     {
-        // Previously the change did not propagate: neurons kept training with SGD, but Adam was
-        // saved to the file, so after loading the model trained with a different optimizer.
+        // guards: the neurons kept training with SGD while Adam was saved to the file.
         var model = Mlp(new SGD(0.05));
         model.Layers.Add(new Conv(1, 1, new Linear(), "valid"));   // just so it has a Conv too
         model.GetResults(X[0]);
@@ -282,8 +279,8 @@ public class OptimizerSaveTests
     [Fact]
     public void TrainLoop_with_custom_optimizer_and_loss_restores_the_best_model()
     {
-        // At the end of TrainLoop the best model is restored from a snapshot. That used to look up
-        // the optimizer and loss by name, so with custom ones it failed with ArgumentException.
+        // At the end of TrainLoop the best model is restored from a snapshot.
+        // guards: the restore looked the optimizer and loss up by name and failed for custom ones.
         var x = Enumerable.Range(0, 20).Select(i => new[] { Math.Sin(i), Math.Cos(i) }).ToArray();
         var y = x.Select(r => new[] { r[0] * r[1] }).ToArray();
         var model = new NeuralNetwork(new Dense(1, new Linear()), new Heavy(0.02), new HalfMse(), seed: 3);
@@ -297,9 +294,9 @@ public class OptimizerSaveTests
         Assert.IsType<Heavy>(((Dense)model.Layers.Layers[0]).Neurons[0].Optimizer);
     }
 
-    // Loading used to overwrite the global GeneralNeuralNetworkSettings.DefaultOptimizer, which layer
-    // constructors cloned from. A model loaded with Adam thus changed the default optimizer for the
-    // whole process, and two loads on two threads could swap it under each other.
+    // Loading must not overwrite the global GeneralNeuralNetworkSettings.DefaultOptimizer: a model
+    // loaded with Adam would change the default for the whole process, and two loads on two
+    // threads could swap it under each other.
     [Fact]
     public void Loading_does_not_touch_the_global_default_optimizer()
     {

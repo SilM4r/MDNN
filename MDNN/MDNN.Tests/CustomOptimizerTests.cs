@@ -9,13 +9,10 @@ using MDNN.Losses;
 namespace MDNN.Tests;
 
 /// <summary>
-/// A custom optimizer derived from `Optimizer` must be usable, as the README promises.
-///
-/// Previously the per-neuron optimizer was cloned by name and the `switch` only knew SGD, Adam
-/// and Momentum, so a custom optimizer failed with "this optimizer does not exist" while building
-/// the first layer. The exception also left the layer half rebuilt (new neurons with the GLOBAL
-/// SGD(0.0001) from the constructor), so the next call succeeded and the model silently trained
-/// with a completely different optimizer.
+/// A custom optimizer derived from <c>Optimizer</c> must be usable, as the README promises: each
+/// neuron gets its own copy through <c>CreateFresh()</c>, not a lookup by name. A build that fails
+/// must leave the layer unbuilt — a half-built layer would let the next call succeed and silently
+/// train with a different optimizer.
 /// </summary>
 public class CustomOptimizerTests
 {
@@ -118,9 +115,9 @@ public class CustomOptimizerTests
         var model = new NeuralNetwork(new Dense(1, new Linear()), new BrokenClone(), new MSE(), seed: 3);
 
         Assert.Throws<InvalidOperationException>(() => model.GetResults(X));
-        // Previously the second call succeeded here and the model trained with the global SGD(0.0001).
+        // guards: the second call used to succeed and train with the global SGD(0.0001)
         Assert.Throws<InvalidOperationException>(() => model.Train.Fit(X, T));
-        Assert.False(model.Layers.Layers[0].IsBuilt);   // the placeholder neurons from the constructor remain
+        Assert.False(model.Layers.Layers[0].IsBuilt);   // still only a description, nothing half built
     }
 
     [Fact]

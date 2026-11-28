@@ -11,8 +11,7 @@
 
   public class LayerInsertTests : GradientCheckTestBase
   {
-      // Previously: Insert at position 0 passed the next layer's InputShape = placeholder {0}
-      // → Conv.ConvertTo2D computed rows = ceil(sqrt(0)) = 0 → DivideByZeroException.
+      // guards: Insert at position 0 used to hand Conv the placeholder shape {0} → DivideByZeroException
       [Fact]
       public void Insert_conv_before_dense_does_not_crash()
       {
@@ -33,13 +32,10 @@
 
   public class ConvSamePaddingTests : GradientCheckTestBase
   {
-      // Previously `same` with an EVEN kernel padded symmetrically by k/2 on each side, so the
-      // padded size was in+k and the convolution should have produced in+1 rows; the loop only
-      // ran up to outputShape[0] = in, so the last row and column silently disappeared.
-      //
-      // NOTE: a gradient check does NOT catch this. Forward and backward used the same (wrong)
-      // padding, so they agreed with each other. The forward SEMANTICS must be tested against
-      // a hand-computed reference.
+      // `same` with an EVEN kernel pads asymmetrically. Guards: symmetric k/2 padding used to
+      // silently drop the last row and column. A gradient check does NOT catch this — forward and
+      // backward share the padding and agree with each other — so the forward SEMANTICS is
+      // tested against a hand-computed reference.
       [Fact]
       public void Same_padding_with_even_kernel_matches_hand_computed_reference()
       {
@@ -67,12 +63,11 @@
           //   [1,0] = 3+4+0+0 = 7      [1,1] = 4+0+0+0 = 4
           Assert.Equal(new double[] { 10, 6, 7, 4 }, output);
 
-          // (The old symmetric padding gave [1, 3, 4, 10]: a shifted window.)
+          // (symmetric padding would give [1, 3, 4, 10]: a shifted window)
       }
 
-      // NOTE: this test does NOT catch the even-kernel padding bug (verified: it passed on the
-      // old code). The shape was "right" before too, only the content was shifted by a pixel. It
-      // stays as a guard against future geometry regressions, not as proof of the fix; that is the test above.
+      // Verified NOT to catch the even-kernel padding bug: the shape stays right, only the content
+      // shifts by a pixel. It guards the geometry; the padding itself is checked by the test above.
       [Fact]
       public void Same_padding_preserves_spatial_shape_for_even_and_odd_kernels()
       {
@@ -96,13 +91,10 @@
 
   public class LayerAdjustmentIdempotenceTests : GradientCheckTestBase
   {
-      // Previously Build always discarded the neurons and rebuilt them with random
-      // initialization, even when the shape did not change at all. Trained weights were lost
-      // on a call that had nothing to change.
-      //
-      // Mind the exact boundary: when the dimensions DO change (different neuron count in the
-      // previous layer → different weight vector length), rebuilding is unavoidable and is
-      // correct behaviour, not a bug. So both directions are tested.
+      // Build with an unchanged shape must keep the trained weights (guards: it used to re-randomize
+      // them). When the dimensions DO change (different neuron count in the previous layer →
+      // different weight vector length), rebuilding is unavoidable and correct, so both directions
+      // are tested.
       private static NeuralNetwork TrainedModel(out Dense outputLayer, int hiddenNeurons)
       {
           outputLayer = new Dense(2, new Linear());
@@ -147,7 +139,7 @@
           Assert.Equal(3, outputLayer.Neurons[0].Weights.Length);
 
           model.Layers.Add(new Dense(5, new ReLU()));
-          // Add() only WIRES the shapes; parameters are materialized just before the first forward pass
+          // Add() only WIRES the shapes; the layer is built just before the first forward pass
           model.GetResults(new Tensor(new double[] { 1, 0.5 }));
 
           Assert.Equal(5, outputLayer.Neurons[0].Weights.Length);
@@ -156,8 +148,8 @@
       [Fact]
       public void Loaded_model_survives_layer_adjustment()
       {
-          // the quietest variant of the same bug: load a trained model; anything that triggered
-          // Build with the same shape used to overwrite it with random weights
+          // the quietest variant: a loaded model must survive a Build with the same shape
+          // (guards: that used to overwrite it with random weights)
           var model = TrainedModel(out Dense _, 3);
           string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mdnn_adj_" + Guid.NewGuid().ToString("N"));
           try
@@ -189,8 +181,8 @@
           Assert.Equal(firstBefore, conv.Kernels[0][0][0][0]);
       }
 
-      // Previously Build with a different channel count silently drew new kernels — trained weights
-      // gone without a word. Now it is an error, and rebuilding is an explicit choice of the user.
+      // Rebuilding for a different channel count is an explicit choice of the user, so Build throws.
+      // guards: it used to silently draw new kernels and lose the trained ones
       [Fact]
       public void Building_a_built_conv_for_a_different_channel_count_is_an_error()
       {

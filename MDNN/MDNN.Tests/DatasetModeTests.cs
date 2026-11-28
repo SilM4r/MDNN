@@ -7,12 +7,8 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// Every dataset of a TrainLoop run — training, validation, test, and the data given to
-/// Evaluate — is shaped the same way (sequences [n, steps] → [n, steps, 1], samples [n] → [n, 1]),
-/// and the sequence mode belongs to the run.
-///
-/// Previously only the TRAINING data was reshaped, in place: an explicit validation set of
-/// sequences [n, steps] crashed at the first validation, the reshape changed the shape of the
-/// user's own tensor, and once a model had been trained on sequences it stayed in sequence mode.
+/// Evaluate — is shaped the same way (sequences [n, steps] → [n, steps, 1], samples [n] → [n, 1])
+/// without changing the user's own tensors, and the sequence mode belongs to the run, not the model.
 /// </summary>
 public class DatasetModeTests : GradientCheckTestBase
 {
@@ -61,8 +57,7 @@ public class DatasetModeTests : GradientCheckTestBase
             new LabeledData(Sequences(10, 5, 1), Sequences(10, 5, 2)),
             new LabeledData(Sequences(4, 5, 3), Sequences(4, 5, 4)));
 
-        // previously: "The number of indices must be less than the number of tensor dimensions"
-        // at the first validation — only the training set was reshaped to [n, steps, 1]
+        // guards: only the training set used to be reshaped, so the first validation crashed
         Silent(() => model.Train.TrainLoop(2, 1, isSequence: true));
 
         Assert.Equal(new[] { 4, 5, 1 }, model.Train.ValidInputs!.Shape);
@@ -101,8 +96,8 @@ public class DatasetModeTests : GradientCheckTestBase
     [Fact]
     public void Two_dimensional_targets_of_sequences_with_features_are_shaped_too()
     {
-        // inputs [n, steps, features], targets [n, steps]: previously the targets were reshaped only
-        // when the INPUTS were 2D, so this crashed on GetSubTensor of the targets
+        // inputs [n, steps, features], targets [n, steps]
+        // guards: the targets used to be reshaped only when the INPUTS were 2D
         var random = new Random(7);
         var x = new double[8, 4, 2];
         for (int i = 0; i < 8; i++) for (int j = 0; j < 4; j++) for (int k = 0; k < 2; k++) x[i, j, k] = random.NextDouble();
@@ -123,7 +118,7 @@ public class DatasetModeTests : GradientCheckTestBase
 
         Silent(() => model.Train.TrainLoop(1, 1, isSequence: true));
 
-        // previously: Reshape in place, the user's tensors came back as [10, 5, 1]
+        // guards: the reshape used to work in place and return the user's tensors as [10, 5, 1]
         Assert.Equal(new[] { 10, 5 }, trainInputs.Shape);
         Assert.Equal(new[] { 10, 5 }, trainTargets.Shape);
     }
@@ -144,7 +139,7 @@ public class DatasetModeTests : GradientCheckTestBase
     {
         var model = Recurrent();
 
-        // previously: a bare ArgumentOutOfRangeException from a slice
+        // guards: this used to be a bare ArgumentOutOfRangeException from a slice
         var ex = Assert.Throws<ArgumentException>(() =>
             Silent(() => model.Train.TrainLoop(Sequences(6, 4, 1), new double[6], 1, 1, isSequence: true)));
         Assert.Contains("one target per step", ex.Message);
@@ -173,8 +168,7 @@ public class DatasetModeTests : GradientCheckTestBase
         double[][] x = Enumerable.Range(0, 20).Select(i => new[] { i / 20.0 }).ToArray();
         double[][] y = x.Select(v => new[] { 2 * v[0] }).ToArray();
 
-        // previously: SequenceTrain stayed true and the 20 samples were treated as 20 sequences
-        // of one step each ([20, 1] → [20, 1, 1])
+        // guards: SequenceTrain used to stay true, turning the 20 samples into 20 one-step sequences
         Silent(() => model.Train.TrainLoop(x, y, 1, 1));
 
         Assert.False(model.Context.SequenceTrain);

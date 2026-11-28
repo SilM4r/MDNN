@@ -78,7 +78,7 @@
       }
       
       [Theory]
-      // NOTE: don't test x=0 — ReLU has a kink at zero, numeric and analytic results diverge
+      // NOTE: don't test x=0 — LeakyReLU has a kink at zero, numeric and analytic results diverge
       [InlineData(-2.0)]
       [InlineData(-0.5)]
       [InlineData(0.3)]
@@ -265,10 +265,9 @@
       [Fact]
       public void Dense_two_hidden_layers_build_and_forward()
       {
-          // Regression: TWO hidden Dense layers in a row + output = [Dense, Dense, Dense].
-          // Before the SetInputShape fix the middle one (neuron-to-neuron) was NOT rebuilt
-          // and kept placeholder neurons (0 weights) → IndexOutOfRange during forward.
-          // (Dense_multi_layer_test only has [hidden, output] → it did not catch the bug.)
+          // TWO hidden Dense layers in a row + output = [Dense, Dense, Dense]: the middle one is
+          // neuron-to-neuron, which Dense_multi_layer_test ([hidden, output]) does not cover.
+          // guards: the middle layer used to keep zero weights → IndexOutOfRange during forward
           var model = new NeuralNetwork(new Dense(2, new Linear()), new SGD(0.01), new MSE());
           model.Layers.Add(new Dense(3, new ReLU()));
           model.Layers.Add(new Dense(3, new ReLU()));
@@ -277,7 +276,7 @@
 
           var output = model.GetResults(x);   // triggers SetInputShape; must not throw
 
-          // each layer's input weights = previous layer's output (not placeholder 0)
+          // each layer's input weights = previous layer's output
           Assert.Equal(4, ((Dense)model.Layers.Layers[0]).Neurons[0].Weights.Length);  // 1st hidden: 4 inputs
           Assert.Equal(3, ((Dense)model.Layers.Layers[1]).Neurons[0].Weights.Length);  // 2nd hidden: 3 (output of 1st)
           Assert.Equal(3, ((Dense)model.Layers.Layers[2]).Neurons[0].Weights.Length);  // output: 3
@@ -287,9 +286,9 @@
       [Fact]
       public void Conv_maxpool_dense_dense_pipeline_wires_correctly()
       {
-          // Wiring between DIFFERENT layer types: Conv → MaxPool → Dense → Dense → Dense(out).
-          // Verifies wiring across type changes (3D→3D→flatten→neuron) AND neuron-to-neuron
-          // in the MIDDLE of the pipeline (Dense→Dense) — the old logic failed there (placeholder 0 weights).
+          // Wiring between DIFFERENT layer types: Conv → MaxPool → Dense → Dense → Dense(out), across
+          // type changes (3D→3D→flatten→neuron) AND neuron-to-neuron in the MIDDLE (Dense→Dense).
+          // guards: the middle Dense used to keep zero weights
           var model = new NeuralNetwork(new Dense(2, new Linear()), new SGD(0.01), new MSE());
           model.Layers.Add(new Conv(2, 3, new ReLU(), "valid"));   // Layers[0]
           model.Layers.Add(new MaxPool(2));                        // Layers[1]
@@ -462,7 +461,7 @@
           Assert.True(maxRel < 1e-5, $"maxRel={maxRel} at neuron {wi} weight {wj}");
       }
 
-      // ---------- Conv gradient checks (3×3×1, kernel 2×2, 1 filtr, Linear, valid → 2×2×1) ----------
+      // ---------- Conv gradient checks (input, kernels, biases; valid and same padding) ----------
 
       // shared setup: input, conv, g
 
@@ -599,7 +598,7 @@
           var conv = new Conv(1, 2, new Linear(), "valid");
           conv.Build(new int[] { 3, 4, 1 });
 
-          var outp = conv.FeedForward(new Tensor(input));   // before the fix: ArgumentException (9 ≠ 12 elements)
+          var outp = conv.FeedForward(new Tensor(input));   // guards: this used to throw ArgumentException (9 ≠ 12 elements)
 
           // valid, kernel 2 → output (3-2+1)×(4-2+1) = 2×3
           Assert.Equal(2, outp.Shape[0]);
@@ -609,16 +608,10 @@
       [Fact]
       public void Full_CNN_stack_end_to_end_gradients_match_numeric()
       {
-          // End-to-end gradient check of the WHOLE CNN pipeline (a mini version of the Program.cs model):
-          // Conv → MaxPool → Conv → MaxPool → Dense → Dense(out).
-          // The individual layers are gradient-checked SEPARATELY (Conv_*_gradient, MaxPool_*),
-          // BUT this verifies the backprop WIRING through the WHOLE chain: the gradient flowing
-          // from MaxPool back into Conv and through TWO conv layers in a row. Exactly what cannot
-          // be verified by reading the code and what would otherwise break a long MNIST run hours in.
-          //
-          // Tanh (not ReLU) in hidden layers = clean numerics without the kink at zero (the ReLU
-          // derivative is tested separately); small input → tanh does not saturate. Tolerance 1e-4
-          // (looser than the isolated 1e-5) because of the chain depth + tanh-of-tanh.
+          // The layers are checked separately above; this checks the backprop WIRING through the whole
+          // chain (MaxPool back into Conv, two Convs in a row) — what reading the code cannot verify and
+          // what would otherwise break a long MNIST run hours in. Tanh avoids the ReLU kink, small inputs
+          // keep it from saturating; 1e-4 (not 1e-5) because of the chain depth + tanh-of-tanh.
           var input = new double[8, 8, 1];
           for (int i = 0; i < 8; i++)
           for (int j = 0; j < 8; j++)
@@ -642,7 +635,7 @@
           var denseH = ((Dense)model.Layers.Layers[4]).Neurons;
           var denseO = ((Dense)model.Layers.Layers[5]).Neurons;
 
-          // sanity: the chain really got wired (not placeholder 0 weights)
+          // sanity: the chain really got wired
           Assert.Equal(new int[] { 6, 6, 2 }, conv1.OutputShape);
           Assert.Equal(new int[] { 2, 2, 3 }, conv2.OutputShape);
           Assert.Equal(3, denseH[0].Weights.Length);   // flatten 1*1*3
@@ -685,23 +678,16 @@
   }
 
   // ==========================================================================================
-  //  Coverage gaps (audit 2026-08-03)
-  // ------------------------------------------------------------------------------------------
-  //  The earlier suite stayed green despite real bugs, because it systematically never
-  //  exercised these paths:
-  //    1) the last layer was Dense in ALL tests (Conv/RNN tests drove the layer backward
-  //       BY HAND, simulating a middle layer),
-  //    2) softmax was only tested fused with CrossEntropy,
-  //    3) save/load had no round-trip,
-  //    4) nobody ran two TrainLoops in a row in one process.
+  //  Paths the checks above never reach: there the last layer is always Dense (Conv/RNN are
+  //  driven backward BY HAND, as a middle layer) and softmax always comes fused with
+  //  CrossEntropy. A suite like that stays green despite real bugs in these paths.
   // ==========================================================================================
 
   public class OutputLayerGradientTests : GradientCheckTestBase
   {
-      // Previously the backward pass computed the per-layer gradient step only for layers
-      // count-2..0, so the output layer never filled the buffers (Conv.dOutput / RNN.gImm) its
-      // weight accumulation read from → an output Conv/RNN silently did NOT learn, with no
-      // exception and the loss still being reported. Now every layer runs the same Backward.
+      // Every layer, the output one included, runs the same Backward and fills the buffers its weight
+      // accumulation reads (Conv.dOutput / RNN.gImm). Guards: the output layer used to skip that
+      // step, so an output Conv/RNN silently did NOT learn while the loss was still reported.
 
       [Fact]
       public void Conv_as_output_layer_kernel_grads_match_numeric()
@@ -739,7 +725,7 @@
       public void RNN_as_output_layer_weight_grads_match_numeric()
       {
           // sequence of length 1 → h(0)=0, the recurrent weight trivially has gradient 0 (0 == 0);
-          // we test the input weights + bias, which previously were never filled at all.
+          // we test the input weights + bias.
           var model = new NeuralNetwork(new RNN(2, new Tanh()), new SGD(0.0), new MSE());
           model.Layers.SetInputShape(new int[] { 2 });
 
@@ -775,8 +761,8 @@
       [Fact]
       public void RNN_as_output_layer_actually_moves_weights()
       {
-          // Crude but unambiguous proof of the same bug: after 50 steps and UpdateParams
-          // the weights must be DIFFERENT. With the bug they stayed bit-identical.
+          // Crude but unambiguous check of the same thing: after 50 steps and UpdateParams
+          // the weights must be DIFFERENT (guards: they used to stay bit-identical).
           var model = new NeuralNetwork(new RNN(2, new Tanh()), new SGD(0.5), new MSE());
           model.Layers.SetInputShape(new int[] { 2 });
 
@@ -793,10 +779,8 @@
 
   public class SoftmaxWithNonCrossEntropyTests : GradientCheckTestBase
   {
-      // Softmax.Derivative used to return only the DIAGONAL of the Jacobian (via a stateful
-      // counter `a`). The fused softmax+CE path does not use it, but for any other loss the
-      // gradient was wrong (measured analytic / numeric ≈ 0.539). Now softmax goes through
-      // BackwardForLayer with the full Jacobian-vector product.
+      // Outside the fused softmax+CE path, softmax needs the full Jacobian-vector product
+      // (BackwardForLayer). Guards: only the Jacobian's DIAGONAL used to be used (measured analytic / numeric ≈ 0.539).
       [Fact]
       public void Softmax_with_MSE_weight_grads_match_numeric()
       {

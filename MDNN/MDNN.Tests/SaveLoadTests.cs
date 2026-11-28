@@ -46,8 +46,8 @@
 
   public class SaveLoadRoundTripTests : GradientCheckTestBase
   {
-      // Save/load had no round-trip test, so nobody noticed ExportCNNLayer using
-      // Activation.ToString() instead of .Name → after loading, ReLU silently became Linear.
+      // Each layer kind must come back with its activation and the same forward pass.
+      // guards: Conv saved Activation.ToString() instead of .Name, so ReLU loaded as Linear.
       private static string TempModelBase()
           => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mdnn_rt_" + Guid.NewGuid().ToString("N"));
 
@@ -129,9 +129,8 @@
 
   public class SaveLoadPathTests : GradientCheckTestBase
   {
-      // Previously Save always appended ".json" and Load did not → SaveAsJson("model") wrote
-      // "model.json", but LoadModel("model") failed. And SaveAsJson("model.json")
-      // produced "model.json.json".
+      // Save and Load must agree on the ".json" extension: SaveAsJson("model") writes model.json,
+      // LoadModel("model") finds it, and SaveAsJson("model.json") does not double it.
       private static string TempBase()
           => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mdnn_path_" + Guid.NewGuid().ToString("N"));
 
@@ -365,13 +364,8 @@
 
   public class ExtendingLoadedModelTests : GradientCheckTestBase
   {
-      // Crash found 2026-08-11: LoadModel → Add → GetResults ended in IndexOutOfRange.
-      // LayerManager.Add() rebuilt only the LAST layer; the inserted one kept placeholder
-      // neurons (0 weights) and relied on SetInputShape, which only ran under the
-      // condition "Layers[0].InputShape[0] <= 0". In a loaded model the first layer has
-      // its input shape from the file, so the condition was false and the new layer stayed empty.
-      //
       // Loading a checkpoint and extending the architecture is a basic operation (e.g. for an AutoML runner).
+      // guards: LoadModel → Add → GetResults ended in IndexOutOfRange, the inserted layer was never built.
       private static string TempBase()
           => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mdnn_ext_" + Guid.NewGuid().ToString("N"));
 
@@ -477,7 +471,7 @@
       public void CountTrainableParams_includes_all_conv_filters()
       {
           // Same CNN as in mdnn_test: Conv16 → MaxPool → Conv32 → MaxPool → Dense64 → Dense10.
-          // Regression: conv used to be undercounted (missing × filter count) → 52115 instead of 56714.
+          // guards: Conv was counted without the × filter count (52115 instead of 56714).
           var model = new NeuralNetwork(new Dense(10, new Softmax()), new Adam(0.001), new CrossEntropy());
           model.Layers.Add(new Conv(16, 3, new ReLU(), "valid"));   // 28×28×1 → 26×26×16
           model.Layers.Add(new MaxPool(2));                         // → 13×13×16
@@ -497,8 +491,8 @@
 
   public class SchemaTests : GradientCheckTestBase
   {
-      // The schema used to be cached on the first Info()/save, and Add/Insert/RemoveAt did not
-      // invalidate the cache, so the file then described an architecture the model no longer had.
+      // The saved schema must describe the current architecture.
+      // guards: it was cached on the first Info()/save and Add/Insert/RemoveAt did not invalidate it.
       [Fact]
       public void Schema_follows_layer_changes_after_info()
       {

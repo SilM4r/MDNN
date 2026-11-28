@@ -290,7 +290,7 @@ public class AutoOutputTests : GradientCheckTestBase
         Assert.Throws<ArgumentException>(() =>
             model.Train.Fit(new Tensor(new double[] { 1, 2, 3, 4, 5 }), new Tensor(new double[] { 1, 2, 3 })));
 
-        // previously: the output had taken 3 from the failed call and rejected 2 as "built for 3 values"
+        // guards: the output used to take its size (3) from the failed call and then reject 2
         model.Train.Fit(new Tensor(new double[] { 1, 2, 3, 4 }), new Tensor(new double[] { 1, 2 }));
         Assert.Equal(2, AutoOutput(model).NeuronCount);
     }
@@ -313,7 +313,7 @@ public class AutoOutputTests : GradientCheckTestBase
         var (x, y3) = Classes(3);
         Silent(() => model.Train.TrainLoop(x, y3, 1, 4));
 
-        // previously: the shape built the input right away and used up the permission
+        // guards: building for the shape right away used to use up the permission to resize the output
         model.Layers.RebuildIncompatible(new[] { 3 });
         var (_, y5) = Classes(5);
         Silent(() => model.Train.TrainLoop(x, y5, 1, 4));
@@ -372,7 +372,7 @@ public class AutoOutputTests : GradientCheckTestBase
 
         model.Context.Loss = new MSE();
 
-        // previously: Softmax stayed and the model trained Softmax + MSE without a word
+        // guards: Softmax used to stay, so the model silently trained Softmax + MSE
         Assert.IsType<Linear>(model.Layers.Output.Activation);
         Assert.All(AutoOutput(model).Neurons, n => Assert.IsType<Linear>(n.Activation));
         Assert.Equal(before, Parameters(model));   // the weights stay
@@ -409,7 +409,7 @@ public class AutoOutputTests : GradientCheckTestBase
         model.Layers.Add(new Dense(8));
         model.Layers.SetInputShape(new[] { 4 });
 
-        // previously: "build it with SetInputShape" — which had just been done
+        // guards: the message used to say "build it with SetInputShape", which had just been done
         var ex = Assert.Throws<InvalidOperationException>(() => model.SaveAsJsonString());
         Assert.Contains("targets", ex.Message);
         Assert.DoesNotContain("SetInputShape", ex.Message);

@@ -13,12 +13,9 @@ namespace MDNN.Tests;
 /// <summary>
 /// Data-parallel training (`Train.Workers` &gt; 1): each thread has a replica of the model,
 /// computes its share of the batch, and the gradients are summed into the original.
-///
-/// Main contract: a parallel run must give the SAME result as a sequential one — up to
-/// rounding, because double addition is not associative and the batch gradient is summed in
-/// a different order. If the replicas shared some working buffer, the difference would not be
-/// in the last digits but in whole numbers (two threads overwriting each other's activations),
-/// so the 1e-9 tolerance serves as a sharp line between "different summation order" and "bug".
+/// A parallel run must give the SAME result as a sequential one, up to rounding (double addition
+/// is not associative). A shared working buffer would show in whole numbers, not the last digits,
+/// so the 1e-9 tolerance separates "different summation order" from "bug".
 /// </summary>
 public class DataParallelTests
 {

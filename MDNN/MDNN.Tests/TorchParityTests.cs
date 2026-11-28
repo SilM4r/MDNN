@@ -132,8 +132,8 @@ public class TorchParityTests
 
         var x = new Tensor(input);
 
-        // Weight materialization is deferred to the first pass; without this there would
-        // be no neurons yet to set the parameters on.
+        // Layers are built on the first pass; without this there would be no neurons yet
+        // to set the parameters on.
         model.GetResults(x);
 
         for (int li = 0; li < specs.Length; li++)

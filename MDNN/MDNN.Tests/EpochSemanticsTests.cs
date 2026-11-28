@@ -11,13 +11,9 @@ using MDNN.Losses;
 namespace MDNN.Tests;
 
 /// <summary>
-/// What `epochs` means: the NUMBER of epochs in this run, not the model's target epoch.
-///
-/// Previously it was stored directly in `_totalEpoch` and the loop ran `for (epoch = _epoch; epoch &lt; _totalEpoch)`.
-/// On a fresh model that made no difference (`_epoch == 0`), on a used one it did: a second
-/// `TrainLoop(5)` call on a model with 5 epochs behind it **silently did nothing**, yet the method
-/// still finished, printed the final summary and drew the chart as if training had happened.
-/// The README has always described it as a count ("number of training epochs").
+/// What `epochs` means: the NUMBER of epochs in this run (as the README describes it), not the
+/// model's target epoch. Read as a target, a second <c>TrainLoop(5)</c> on a model with 5 epochs
+/// behind it would silently do nothing, yet still print the summary and draw the chart.
 /// </summary>
 public class EpochSemanticsTests
 {
@@ -138,7 +134,7 @@ public class EpochSemanticsTests
 
             Assert.Equal(5u, loaded.Train.CurrentEpoch);
 
-            // Previously: 3 < 5, so the loop never ran and the model was not trained further.
+            // guards: 3 < 5 used to be read as an already reached target, so the loop never ran
             loaded.Train.TrainLoop(x, y, 3, 2);
 
             Assert.Equal(8u, loaded.Train.CurrentEpoch);

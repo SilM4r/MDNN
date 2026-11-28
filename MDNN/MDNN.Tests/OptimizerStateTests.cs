@@ -11,18 +11,11 @@ namespace MDNN.Tests;
 
 /// <summary>
 /// Optimizer state (Adam's moments, Momentum's velocity) belongs to the weights: as long as the
-/// weights survive, so must the state.
-///
-/// Previously `MaterializeParameters` ALWAYS cloned the optimizer from the Context, even when the
-/// neurons were not rebuilt at all. The old `Clone_optimizer` rebuilt the optimizer from its name
-/// and hyperparameters, so `m`, `v`, `t` were thrown away. There were two triggers:
-///
-///   1. `SetInputShape()`, which `SimpleTrainLoop` calls on EVERY run
-///   2. `Add`/`Insert`/`RemoveAt`: `MaterializeAll()` walks all layers, so the state was lost
-///      even for layers the rewiring did not touch at all
-///
-/// The second one hurts code that changes the architecture incrementally (e.g. an AutoML runner):
-/// every step silently discarded the accumulated moments of the whole model.
+/// weights survive, so must the state. Rewiring is the risk: <c>SetInputShape()</c> runs on every
+/// <c>SimpleTrainLoop</c>, and <c>Add</c>/<c>Insert</c>/<c>RemoveAt</c> walk the whole chain, so code
+/// that changes the architecture step by step (e.g. an AutoML runner) would silently lose the
+/// moments of the whole model at every step.
+/// Guards: building used to give a fresh optimizer even to layers that were not rebuilt.
 /// </summary>
 public class OptimizerStateTests
 {
@@ -90,7 +83,7 @@ public class OptimizerStateTests
         Optimizer rebuilt = OptimizerOf(model, 1);
 
         model.Layers.Add(new Dense(4, new ReLU()));
-        model.GetResults(X);   // triggers MaterializeAll
+        model.GetResults(X);   // the chain is rebuilt on this pass
 
         Assert.Same(untouched, OptimizerOf(model, 0));
         Assert.NotSame(rebuilt, OptimizerOf(model, 2));   // the output layer is now index 2
@@ -116,8 +109,8 @@ public class OptimizerStateTests
     [Fact]
     public void SimpleTrainLoop_in_two_halves_matches_one_run()
     {
-        // `SimpleTrainLoop` calls SetInputShape() unconditionally on every run,
-        // so the second half used to start with a reset Adam.
+        // `SimpleTrainLoop` calls SetInputShape() unconditionally on every run.
+        // guards: the second half started with a reset Adam.
         double[][] x = Enumerable.Range(1, 8).Select(i => new[] { i / 10.0 }).ToArray();
         double[][] y = x.Select(r => new[] { r[0] * 2 }).ToArray();
 
@@ -155,14 +148,13 @@ public class OptimizerStateTests
     [Fact]
     public void Freshly_built_neurons_use_the_models_optimizer_not_the_global_default()
     {
-        // In its constructor a neuron takes a clone of the GLOBAL optimizer (SGD with lr 0.0001).
-        // Materialization must replace it with the one from the Context; otherwise a model with
-        // Adam would train with step 0.0001 and it would look like "the model does not learn".
-        // The hidden layer uses Tanh, not ReLU: with this initialization ReLU outputs all zeros,
-        // so the output weights' gradient would be zero and even a correct Adam would not move.
+        // A neuron's constructor takes a clone of the GLOBAL optimizer (SGD, lr 0.0001); building
+        // must replace it with the model's, or a model with Adam would look like it does not learn.
+        // Tanh, not ReLU, in the hidden layer: with this initialization ReLU outputs all zeros, so
+        // the output weights' gradient would be zero and even a correct Adam would not move.
         var model = new NeuralNetwork(new Dense(1, new Linear()), new Adam(0.1), new MSE(), seed: 11);
         model.Layers.Add(new Dense(3, new Tanh()));
-        model.GetResults(X);                // layers are materialized only here
+        model.GetResults(X);                // layers are built only here
 
         double before = Weight(model, 1);   // output layer
         Step(model);
@@ -178,7 +170,7 @@ public class OptimizerStateTests
         // Models are independent: every neuron must have its OWN optimizer instance.
         var a = Warm();
         var b = new NeuralNetwork(new Dense(1, new Linear()), new Adam(0.1), new MSE(), seed: 11);
-        b.GetResults(X);   // materialization
+        b.GetResults(X);   // builds the layers
 
         Assert.NotSame(OptimizerOf(a, 0), OptimizerOf(b, 0));
 
@@ -230,8 +222,8 @@ public class OptimizerStateTests
     [Fact]
     public void Dense_sizes_optimizer_state_exactly_to_weights_plus_bias()
     {
-        // Guards against capacity doubling coming back (commit f6b8e05): 785 weights inflated
-        // the state to 1024 elements and every UpdateParams cost ~3 % extra.
+        // guards: capacity doubling inflated the state of 785 weights to 1024 elements,
+        // which cost ~3 % extra on every UpdateParams.
         var model = new NeuralNetwork(new Dense(1, new Linear()), new Adam(0.1), new MSE(), seed: 11);
         Step(model);
 
